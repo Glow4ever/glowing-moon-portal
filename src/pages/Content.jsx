@@ -719,6 +719,11 @@ export default function Content() {
     if (isBulk) setBulkApproving(true)
     else setFileApproving(p => ({ ...p, [files[0].path_lower]: true }))
 
+    // The cycle's stage BEFORE this approval, so the "approved all content"
+    // email fires only on the change to approved, never again after.
+    const { data: before } = await supabase.from('review_cycles').select('stage').eq('id', currentCycle.id).maybeSingle()
+    const wasApproved = before?.stage === 'approved'
+
     const rows = files.map(f => ({
       client_id: client.id,
       cycle_id: currentCycle.id,
@@ -743,7 +748,13 @@ export default function Content() {
     else setFileApproving(p => ({ ...p, [files[0].path_lower]: false }))
 
     const stage = await recomputeCycleStage(currentCycle.id)
-    if (stage === 'approved') await fireApprovalSideEffects()
+    // recomputeCycleStage only sees files that already have a status row, so
+    // approving files one at a time looked "all approved" after every click
+    // and sent one email per file (Dec 8: about 139 emails for one onbikes
+    // folder, over Resend's daily limit). Send only when every file in the
+    // folder is approved and the cycle was not already approved.
+    const everyFileApproved = allFiles.length > 0 && allFiles.every(f => nextStatuses[f.path_lower] === 'approved')
+    if (stage === 'approved' && everyFileApproved && !wasApproved) await fireApprovalSideEffects()
   }
 
   async function approveFile(file) {
