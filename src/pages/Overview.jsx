@@ -228,12 +228,11 @@ export default function Overview() {
         setScheduleLoading(false)
       })
 
-    // Active review cycles — now loaded for every role, not just clients.
-    // This is the data behind the new "Active review cycles" section,
-    // replacing both the old member-only Next Steps banner and the old
-    // static Content Progress panel with one real, shared view.
+    // Open deliveries for this client. Review state lives on the delivery row
+    // and its items (api/_delivery.js); the old folder reviews were retired
+    // in Session 5b (Dec 2026).
     const [{ data: cycleRows }, { data: unreadMessages }] = await Promise.all([
-      supabase.from('review_cycles').select('*').eq('client_id', client.id).is('resolved_at', null),
+      supabase.from('review_cycles').select('*').eq('client_id', client.id).eq('source', 'bank').is('resolved_at', null),
       (role === 'member' || role === 'viewer')
         ? supabase.from('messages').select('id', { count: 'exact', head: true }).eq('client_id', client.id).eq('sender', 'admin').eq('read', false)
         : Promise.resolve({ data: null })
@@ -242,16 +241,8 @@ export default function Overview() {
     let activeCycles = []
     if (cycleRows && cycleRows.length > 0) {
       const cycleIds = cycleRows.map(c => c.id)
-      const [{ data: statusRows }, { data: commentRows }, { data: itemRows }] = await Promise.all([
-        supabase.from('file_status').select('cycle_id, status').in('cycle_id', cycleIds),
-        // resolved = false is the fix here — this query used to count ANY
-        // comment as "still needs revisions", including old ones already
-        // marked resolved. Same bug class we already fixed in
-        // recomputeCycleStage/loadStatusData, just missed here originally.
-        supabase.from('file_comments').select('cycle_id').in('cycle_id', cycleIds).eq('resolved', false),
-        // Bank deliveries: what is still waiting on the client, item by item.
-        supabase.from('review_cycle_items').select('cycle_id, review_status, schedule_draft_id').in('cycle_id', cycleIds)
-      ])
+      const { data: itemRows } = await supabase
+        .from('review_cycle_items').select('cycle_id, review_status, schedule_draft_id').in('cycle_id', cycleIds)
       const itemsByCycle = {}
       ;(itemRows || []).forEach(r => {
         const t = itemsByCycle[r.cycle_id] || (itemsByCycle[r.cycle_id] = { total: 0, waiting: 0, awaiting: 0, approved: 0, posts: false })
@@ -261,37 +252,12 @@ export default function Overview() {
         if (r.review_status === 'awaiting') t.awaiting++
         if (r.schedule_draft_id) t.posts = true
       })
-      const revisionCycles = new Set((commentRows || []).map(r => r.cycle_id))
-      const rollupByCycle = {}
-      ;(statusRows || []).forEach(r => {
-        if (!rollupByCycle[r.cycle_id]) rollupByCycle[r.cycle_id] = { approved: 0, in_review: 0 }
-        if (r.status === 'approved') rollupByCycle[r.cycle_id].approved++
-        else rollupByCycle[r.cycle_id].in_review++
-      })
-      // Same formula used in Admin.jsx (loadCyclesByClient) and Content.jsx
-      // (recomputeCycleStage) — kept identical on purpose so all three
-      // surfaces agree on what stage a cycle is in.
       activeCycles = cycleRows
-        .map(cycle => {
-          const roll = rollupByCycle[cycle.id] || { approved: 0, in_review: 0 }
-          const hasRevisions = revisionCycles.has(cycle.id)
-          let derivedStage = 'in_review'
-          if (hasRevisions) derivedStage = 'revisions'
-          else if (roll.approved > 0 && roll.in_review === 0) derivedStage = 'approved'
-          // Bank deliveries keep their stage on the row (unapproved files have no status row).
-          const effectiveStage = cycle.manual_override || (cycle.source === 'bank' ? cycle.stage : derivedStage)
-          return { ...cycle, effectiveStage, counts: itemsByCycle[cycle.id] || null }
-        })
-        // Active means still open — approved cycles have nothing left to
-        // show here. Admin/editor see both in_review and revisions;
-        // client-side roles only see in_review (revisions means it's on
-        // the admin now, not something the client needs to act on).
+        .map(cycle => ({ ...cycle, effectiveStage: cycle.manual_override || cycle.stage, counts: itemsByCycle[cycle.id] || null }))
         .filter(cy => cy.effectiveStage !== 'approved')
-        // A bank delivery stays on the client's card while anything in it still
+        // A delivery stays on the client's card while anything in it still
         // awaits their review, even if they asked for a change on another item.
-        .filter(cy => (role === 'member' || role === 'viewer')
-          ? (cy.source === 'bank' && cy.counts ? cy.counts.awaiting > 0 : cy.effectiveStage === 'in_review')
-          : true)
+        .filter(cy => (role === 'member' || role === 'viewer') ? (cy.counts ? cy.counts.awaiting > 0 : true) : true)
         .sort((a, b) => new Date(a.sent_at) - new Date(b.sent_at))
     }
 
@@ -524,10 +490,10 @@ export default function Overview() {
                     : (role === 'viewer' ? 'View files or leave feedback' : 'Approve files or leave revision notes')}
                 </div>
                 <button
-                  onClick={() => cycle.source === 'bank' ? navigate('/delivery/' + cycle.id) : navigate('/content', { state: { jumpToFolderPath: cycle.folder_path } })}
+                  onClick={() => navigate('/delivery/' + cycle.id)}
                   style={{ width: '100%', background: 'transparent', border: '0.5px solid var(--border)', color: 'var(--text2)', padding: '8px', borderRadius: '7px', fontSize: '12px', cursor: 'pointer' }}
                 >
-                  {role === 'viewer' ? 'View now' : (role === 'admin' || role === 'editor' ? (cycle.source === 'bank' ? 'Open delivery' : 'Open folder') : 'Review now')} <i className="ti ti-arrow-right" style={{ marginLeft: '2px' }} />
+                  {role === 'viewer' ? 'View now' : (role === 'admin' || role === 'editor' ? 'Open delivery' : 'Review now')} <i className="ti ti-arrow-right" style={{ marginLeft: '2px' }} />
                 </button>
               </div>
             )
