@@ -17,7 +17,6 @@ export default function Admin() {
     try { return new URLSearchParams(window.location.search).get('tab') || 'clients' } catch { return 'clients' }
   })
   const [teamMembers, setTeamMembers] = useState([])
-  const [trackerRollup, setTrackerRollup] = useState({})
   const [cyclesByClient, setCyclesByClient] = useState({})
   const [weekRows, setWeekRows] = useState({})
   const [previewText, setPreviewText] = useState('')
@@ -53,7 +52,7 @@ export default function Admin() {
   }
 
   useEffect(() => {
-    loadTeam(); loadTrackerRollup(); loadActivityFeed(); loadCyclesByClient(); loadWeekPlan()
+    loadTeam(); loadActivityFeed(); loadCyclesByClient(); loadWeekPlan()
     // Reports moved to its own page. Old email links still land here.
     if (tab === 'reports') navigate('/reports', { replace: true })
   }, [])
@@ -97,39 +96,6 @@ export default function Admin() {
     if (data) setTeamMembers(data)
   }
 
-  async function loadTrackerRollup() {
-    const [{ data: statusRows }, { data: commentRows }] = await Promise.all([
-      supabase.from('file_status').select('client_id, status'),
-      supabase.from('file_comments').select('client_id, file_path, sender_role').eq('resolved', false)
-    ])
-
-    const rollup = {}
-
-    ;(statusRows || []).forEach(r => {
-      if (!rollup[r.client_id]) rollup[r.client_id] = { approved: 0, in_review: 0, revision: 0 }
-      if (r.status === 'approved') rollup[r.client_id].approved++
-      else rollup[r.client_id].in_review++
-    })
-
-    // revision overrides in_review — count unique file paths with unresolved
-    // CLIENT comments only. Admin's own notes are informational, not a
-    // signal that this client is waiting on a revision.
-    const revisionByClient = {}
-    ;(commentRows || []).forEach(r => {
-      if (r.sender_role === 'admin') return
-      if (!revisionByClient[r.client_id]) revisionByClient[r.client_id] = new Set()
-      revisionByClient[r.client_id].add(r.file_path)
-    })
-    Object.entries(revisionByClient).forEach(([clientId, paths]) => {
-      if (!rollup[clientId]) rollup[clientId] = { approved: 0, in_review: 0, revision: 0 }
-      rollup[clientId].revision = paths.size
-      // Those revision files were counted as in_review — subtract them
-      rollup[clientId].in_review = Math.max(0, rollup[clientId].in_review - paths.size)
-    })
-
-    setTrackerRollup(rollup)
-  }
-
   async function loadWeekPlan() {
     try {
       const res = await apiFetch('/api/week-plan')
@@ -153,47 +119,20 @@ export default function Admin() {
   }
 
   async function loadCyclesByClient() {
+    // Open deliveries per client. Review state lives on the delivery row and
+    // its items (api/_delivery.js), so nothing is derived here any more.
     const { data: cycleRows } = await supabase
       .from('review_cycles')
       .select('*')
+      .eq('source', 'bank')
       .is('resolved_at', null)
       .order('sent_at', { ascending: false })
 
-    if (!cycleRows || cycleRows.length === 0) { setCyclesByClient({}); return }
-
-    const cycleIds = cycleRows.map(c => c.id)
-    const [{ data: statusRows }, { data: commentRows }] = await Promise.all([
-      supabase.from('file_status').select('cycle_id, status').in('cycle_id', cycleIds),
-      supabase.from('file_comments').select('cycle_id, sender_role').in('cycle_id', cycleIds).eq('resolved', false)
-    ])
-
-    // Only unresolved CLIENT comments should mark a cycle as needing
-    // revisions — an admin note left alongside a send-for-review is
-    // informational, and an already-resolved comment shouldn't still be
-    // blocking anything either. This query previously had neither filter.
-    const revisionCycles = new Set(
-      (commentRows || []).filter(r => r.sender_role !== 'admin').map(r => r.cycle_id)
-    )
-    const rollupByCycle = {}
-    ;(statusRows || []).forEach(r => {
-      if (!rollupByCycle[r.cycle_id]) rollupByCycle[r.cycle_id] = { approved: 0, in_review: 0 }
-      if (r.status === 'approved') rollupByCycle[r.cycle_id].approved++
-      else rollupByCycle[r.cycle_id].in_review++
-    })
-
     const grouped = {}
-    cycleRows.forEach(cycle => {
-      const roll = rollupByCycle[cycle.id] || { approved: 0, in_review: 0 }
-      const hasRevisions = revisionCycles.has(cycle.id)
-      // Same formula as recomputeCycleStage in Content.jsx — kept identical
-      // on purpose so Admin and the member-facing Overview never disagree.
-      let derivedStage = 'in_review'
-      if (hasRevisions) derivedStage = 'revisions'
-      else if (roll.approved > 0 && roll.in_review === 0) derivedStage = 'approved'
-      // Bank deliveries keep their stage on the row (unapproved files have no status row).
-      const effectiveStage = cycle.manual_override || (cycle.source === 'bank' ? cycle.stage : derivedStage)
+    ;(cycleRows || []).forEach(cycle => {
+      const effectiveStage = cycle.manual_override || cycle.stage
       if (!grouped[cycle.client_id]) grouped[cycle.client_id] = []
-      grouped[cycle.client_id].push({ ...cycle, derivedStage, effectiveStage, roll })
+      grouped[cycle.client_id].push({ ...cycle, derivedStage: cycle.stage, effectiveStage })
     })
     setCyclesByClient(grouped)
   }
@@ -213,11 +152,11 @@ export default function Admin() {
       return `${days} days ago`
     }
 
-    const [{ data: uploadLogs }, { data: approvedRows }, { data: commentRows }, { data: sentClients }] = await Promise.all([
+    const [{ data: uploadLogs }, { data: approvedItems }, { data: commentRows }, { data: sentCycles }] = await Promise.all([
       supabase.from('audit_logs').select('client_id, user_email, details, created_at').eq('action', 'upload').order('created_at', { ascending: false }).limit(20),
-      supabase.from('file_status').select('client_id, updated_at').eq('status', 'approved').order('updated_at', { ascending: false }).limit(50),
+      supabase.from('review_cycle_items').select('client_id, reviewed_at').eq('review_status', 'approved').not('reviewed_at', 'is', null).order('reviewed_at', { ascending: false }).limit(200),
       supabase.from('file_comments').select('client_id, file_path, sender_role, created_at').order('created_at', { ascending: false }).limit(20),
-      supabase.from('clients').select('id, name, approval_sent_at, approval_month').not('approval_sent_at', 'is', null)
+      supabase.from('review_cycles').select('client_id, folder_label, sent_at').eq('source', 'bank').not('sent_at', 'is', null).order('sent_at', { ascending: false }).limit(20)
     ])
 
     const clientName = (id) => allClients.find(c => c.id === id)?.name || 'A client'
@@ -234,12 +173,12 @@ export default function Admin() {
 
     // Group approvals by client + same calendar day
     const approvalGroups = {}
-    ;(approvedRows || []).forEach(r => {
-      const day = r.updated_at.slice(0, 10)
+    ;(approvedItems || []).forEach(r => {
+      const day = r.reviewed_at.slice(0, 10)
       const key = `${r.client_id}::${day}`
-      if (!approvalGroups[key]) approvalGroups[key] = { client_id: r.client_id, count: 0, latest: r.updated_at }
+      if (!approvalGroups[key]) approvalGroups[key] = { client_id: r.client_id, count: 0, latest: r.reviewed_at }
       approvalGroups[key].count++
-      if (r.updated_at > approvalGroups[key].latest) approvalGroups[key].latest = r.updated_at
+      if (r.reviewed_at > approvalGroups[key].latest) approvalGroups[key].latest = r.reviewed_at
     })
     Object.values(approvalGroups).forEach(g => {
       events.push({
@@ -260,12 +199,12 @@ export default function Admin() {
       })
     })
 
-    ;(sentClients || []).forEach(c => {
+    ;(sentCycles || []).forEach(c => {
       events.push({
         color: 'var(--gold-light)',
-        title: `${c.approval_month || 'Content'} sent for review`,
-        subtitle: c.name,
-        time: c.approval_sent_at
+        title: `${c.folder_label || 'Delivery'} sent for review`,
+        subtitle: clientName(c.client_id),
+        time: c.sent_at
       })
     })
 
@@ -319,28 +258,11 @@ export default function Admin() {
   }
 
   async function dismissComment(comment) {
-    // Marks resolved rather than deleting — the note stays in the folder's
-    // permanent history (visible from Content Library), it just drops off
-    // this "needs attention" queue and stops blocking the cycle's approval.
+    // Marks resolved rather than deleting: the note stays on its delivery,
+    // it just drops off this "needs attention" queue. Review state lives on
+    // the delivery's items, so dismissing a note does not change it.
     await supabase.from('file_comments').update({ resolved: true }).eq('id', comment.id)
     setComments(prev => prev.filter(c => c.id !== comment.id))
-
-    // Resolving a revision note can change the cycle's derived stage back
-    // toward in_review or approved — without this, the tracker keeps showing
-    // "revisions" even after the note is resolved.
-    if (comment.cycle_id) {
-      const [{ data: statusRows }, { data: remainingComments }] = await Promise.all([
-        supabase.from('file_status').select('status').eq('cycle_id', comment.cycle_id),
-        supabase.from('file_comments').select('id, sender_role').eq('cycle_id', comment.cycle_id).eq('resolved', false)
-      ])
-      const { data: cyRow } = await supabase.from('review_cycles').select('source').eq('id', comment.cycle_id).maybeSingle()
-      const clientRemaining = (remainingComments || []).filter(r => r.sender_role !== 'admin')
-      let recomputed = 'in_review'
-      if (clientRemaining.length > 0) recomputed = 'revisions'
-      else if (cyRow?.source !== 'bank' && (statusRows || []).length > 0 && statusRows.every(r => r.status === 'approved')) recomputed = 'approved'
-      await supabase.from('review_cycles').update({ stage: recomputed }).eq('id', comment.cycle_id)
-      await loadCyclesByClient()
-    }
   }
 
   async function loadTrackedLinks() {
@@ -545,130 +467,18 @@ export default function Admin() {
     setSaving(false)
   }
 
-  function deriveStage(client) {
-    const roll = trackerRollup[client.id]
-    const hasFiles = !!roll
-    const hasRevisions = (roll?.revision || 0) > 0
-    if (client.approval_status === 'approved') return 'approved'
-    if (hasRevisions) return 'revisions'
-    if (client.approval_status === 'pending') return 'in_review'
-    return hasFiles ? 'uploaded' : 'none'
-  }
-
-  async function setClientStatus(client, target) {
-    const roll = trackerRollup[client.id] || { approved: 0, in_review: 0, revision: 0 }
-    let message = ''
-    if (target === 'none') {
-      message = `Reset ${client.name} to neutral? This clears the review status and removes all file approvals and revision notes for this client.`
-    } else if (target === 'approved') {
-      message = `Mark ${client.name} as fully approved? This approves all ${roll.in_review + roll.revision} outstanding file${roll.in_review + roll.revision !== 1 ? 's' : ''} and clears any revision notes.`
-    } else if (target === 'pending') {
-      message = `Set ${client.name} back to in review? Files stay as they are — the client will see the review banner again.`
-    } else if (target === 'revision') {
-      message = `Flag ${client.name} as needing revisions?`
-    }
-    if (!window.confirm(message)) return
-
-    setSettingStatus(true)
-    try {
-      if (target === 'none') {
-        if (client.approval_month) {
-          const yearMatch = client.approval_month.match(/\d{4}/)
-          if (yearMatch) {
-            const year = parseInt(yearMatch[0])
-            const monthName = client.approval_month.replace(yearMatch[0], '').trim() || client.approval_month
-            await supabase.from('content_months').update({ approval_status: null }).eq('client_id', client.id).eq('month', monthName).eq('year', year)
-          }
-        }
-        await supabase.from('file_status').delete().eq('client_id', client.id)
-        await supabase.from('file_comments').delete().eq('client_id', client.id)
-        await supabase.from('clients').update({
-          approval_status: null, approval_month: null, approval_folder_path: null, approval_sent_at: null, approval_due_date: null
-        }).eq('id', client.id)
-      } else if (target === 'approved') {
-        await supabase.from('file_comments').delete().eq('client_id', client.id)
-        await supabase.from('file_status').update({ status: 'approved' }).eq('client_id', client.id)
-        await supabase.from('clients').update({ approval_status: 'approved' }).eq('id', client.id)
-      } else {
-        await supabase.from('clients').update({ approval_status: target }).eq('id', client.id)
-      }
-      await loadUserContext()
-      await loadTrackerRollup()
-      showToast(`${client.name} status updated`)
-    } catch (err) {
-      console.error('setClientStatus error:', err)
-      showToast('Could not update status')
-    }
-    setSettingStatus(false)
-  }
-
-  // Hard reset — deletes the cycle entirely. file_status and file_comments
-  // rows cascade-delete via their cycle_id foreign key. That's the only
-  // reset action now — Clear Stage was cut, having a rollback that doesn't
-  // visibly move the review banner or tracker made it more confusing than
-  // useful in practice.
+  // Deletes a delivery through the same route the delivery page uses, so its
+  // comments go with it. Scheduled posts in Metricool are not touched.
   async function clearCycle(cycle, client) {
-    const confirmed = window.confirm(`Clear this review cycle for ${client.name} (${cycle.folder_label || cycle.folder_path})? This resets file approvals and status so you can start fresh. Revision notes stay visible in the folder's history and are not deleted.`)
+    const confirmed = window.confirm(`Delete the delivery "${cycle.folder_label || 'Untitled'}" for ${client.name}? The client will no longer see it. Scheduled posts stay scheduled.`)
     if (!confirmed) return
     setSettingStatus(true)
-    await supabase.from('review_cycles').delete().eq('id', cycle.id)
+    const res = await apiFetch('/api/delivery', { method: 'POST', body: JSON.stringify({ cycleId: cycle.id, action: 'cancel' }) })
+    if (!res.ok) { setSettingStatus(false); return showToast('Could not delete the delivery') }
     await loadCyclesByClient()
     setBreakerOpenCycle(null)
-    showToast(`Cycle cleared for ${client.name}`)
+    showToast(`Delivery removed for ${client.name}`)
     setSettingStatus(false)
-  }
-
-  async function clearReview(client) {
-    const confirmed = window.confirm(`Clear the pending review for ${client.name}? This resets the full cycle — approvals, revision notes, and the "Pending Review" status all clear so you can start fresh.`)
-    if (!confirmed) return
-
-    // Reset the matching content_months row (drives the client's Overview panel)
-    // before we lose the approval_month reference on the clients row.
-    if (client.approval_month) {
-      const yearMatch = client.approval_month.match(/\d{4}/)
-      if (yearMatch) {
-        const year = parseInt(yearMatch[0])
-        const monthName = client.approval_month.replace(yearMatch[0], '').trim() || client.approval_month
-        await supabase.from('content_months').update({ approval_status: null }).eq('client_id', client.id).eq('month', monthName).eq('year', year)
-      }
-    }
-
-    await supabase.from('file_status').delete().eq('client_id', client.id)
-    await supabase.from('file_comments').delete().eq('client_id', client.id)
-    await supabase.from('clients').update({
-      approval_status: null,
-      approval_month: null,
-      approval_folder_path: null,
-      approval_sent_at: null,
-      approval_due_date: null
-    }).eq('id', client.id)
-    await loadUserContext()
-    await loadTrackerRollup()
-    showToast(`Review cleared for ${client.name}`)
-  }
-
-  function getStatusBadge(status, client) {
-    if (!status || status === 'none') return null
-    const map = {
-      pending: { bg: 'var(--gold-bg)', color: 'var(--gold-light)', label: 'Pending Review ×' },
-      approved: { bg: 'var(--teal-bg)', color: 'var(--teal)', label: 'Approved' },
-      revision: { bg: '#2a1a1a', color: '#ff6b6b', label: 'Revision Requested' }
-    }
-    const s = map[status]
-    if (!s) return null
-    if (status === 'pending' && client) {
-      return (
-        <span
-          className={styles.teamBadge}
-          onClick={() => clearReview(client)}
-          style={{ background: s.bg, color: s.color, cursor: 'pointer' }}
-          title="Click to clear pending review"
-        >
-          {s.label}
-        </span>
-      )
-    }
-    return <span className={styles.teamBadge} style={{ background: s.bg, color: s.color }}>{s.label}</span>
   }
 
   const commentsByClient = comments.reduce((acc, c) => {
@@ -761,7 +571,7 @@ export default function Admin() {
                       {(() => {
                         const clientCycles = cyclesByClient[c.id] || []
                         if (clientCycles.length === 0) {
-                          return <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '8px' }}>No active review cycle</div>
+                          return <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '8px' }}>No open delivery</div>
                         }
                         const stageColor = { uploaded: 'var(--teal)', in_review: 'var(--gold-light)', revisions: '#F0997B', approved: 'var(--teal)' }
                         const urgency = { revisions: 0, in_review: 1, approved: 2, uploaded: 3 }
@@ -773,7 +583,7 @@ export default function Admin() {
                           >
                             <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: stageColor[mostUrgent.effectiveStage] }} />
                             <span style={{ fontSize: '11px', color: 'var(--text2)' }}>
-                              {clientCycles.length} active cycle{clientCycles.length !== 1 ? 's' : ''}
+                              {clientCycles.length} open deliver{clientCycles.length !== 1 ? 'ies' : 'y'}
                             </span>
                             <span style={{ fontSize: '11px', color: 'var(--text3)' }}>· click to view</span>
                           </div>
@@ -799,10 +609,10 @@ export default function Admin() {
                       </button>
                       <button
                         className={styles.editBtn}
-                        onClick={() => { switchClient(c.id); navigate('/content') }}
-                        title="Browse to the folder you want to submit and click Send for Review there"
+                        onClick={() => { switchClient(c.id); navigate('/content-bank') }}
+                        title="Open this client's Content Bank to build and send a delivery"
                       >
-                        <i className="ti ti-send" aria-hidden="true" /> Send for Review
+                        <i className="ti ti-send" aria-hidden="true" /> Content Bank
                       </button>
                       <button className={styles.editBtn} onClick={async () => {
                         setEditingClient({...c})
@@ -827,7 +637,7 @@ export default function Admin() {
                     if (clientCycles.length === 0) {
                       return (
                         <div style={{ borderTop: '1px solid var(--border)', marginTop: '12px', paddingTop: '14px', fontSize: '12px', color: 'var(--text3)' }}>
-                          No active review cycle. Use Send for Review above to start one.
+                          No open delivery. Send one from the Content Bank.
                         </div>
                       )
                     }
@@ -882,10 +692,10 @@ export default function Admin() {
                                 <div style={{ display: 'flex', gap: '6px', marginLeft: 'auto' }}>
                                   <button
                                     className={styles.editBtn}
-                                    onClick={() => { switchClient(c.id); cycle.source === 'bank' ? navigate('/delivery/' + cycle.id) : navigate('/content', { state: { jumpToFolderPath: cycle.folder_path } }) }}
+                                    onClick={() => { switchClient(c.id); navigate('/delivery/' + cycle.id) }}
                                     style={{ whiteSpace: 'nowrap', color: 'var(--gold-light)' }}
                                   >
-                                    {cycle.source === 'bank' ? 'Open delivery' : 'Open folder'} <i className="ti ti-arrow-right" aria-hidden="true" />
+                                    Open delivery <i className="ti ti-arrow-right" aria-hidden="true" />
                                   </button>
                                   <button
                                     className={styles.editBtn}
@@ -906,7 +716,7 @@ export default function Admin() {
                                       style={{ fontSize: '12px', color: '#F0997B' }}
                                       onClick={() => clearCycle(cycle, c)}
                                     >
-                                      Clear Cycle
+                                      Delete Delivery
                                     </button>
                                     <button
                                       className="btn"
