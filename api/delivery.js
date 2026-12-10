@@ -279,7 +279,6 @@ module.exports = async function handler(req, res) {
     }
 
     if (action === 'cancel') {
-      await supabase.from('file_status').delete().eq('cycle_id', cycle.id)
       await supabase.from('file_comments').delete().eq('cycle_id', cycle.id)
       await supabase.from('review_cycles').delete().eq('id', cycle.id)
       return res.status(200).json({ ok: true })
