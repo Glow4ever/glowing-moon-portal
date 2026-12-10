@@ -190,14 +190,16 @@ async function buildOperationsMonthly(client, periodStart, periodEnd) {
   const { data: cycles } = await supabase
     .from('review_cycles')
     .select('folder_label')
-    .eq('client_id', client.id)
+    .eq('client_id', client.id).eq('source', 'bank')
     .gte('resolved_at', periodStart).lt('resolved_at', nextDay)
 
+  // Approvals now live on delivery items (the folder reviews and their
+  // file_status rows were retired in Session 5b, Dec 2026).
   const { count: approvedCount } = await supabase
-    .from('file_status')
+    .from('review_cycle_items')
     .select('id', { count: 'exact', head: true })
-    .eq('client_id', client.id).eq('status', 'approved')
-    .gte('updated_at', periodStart).lt('updated_at', nextDay)
+    .eq('client_id', client.id).eq('review_status', 'approved')
+    .gte('reviewed_at', periodStart).lt('reviewed_at', nextDay)
 
   const { data: logEntries } = await supabase
     .from('client_log_entries')
