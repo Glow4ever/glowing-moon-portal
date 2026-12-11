@@ -41,10 +41,19 @@ jobs:
           set -e
           docker run --rm -e PGURL="$PROD_DB_URL" postgres:17 \
             sh -c 'pg_dump "$PGURL" --schema-only --no-owner --schema=public' > schema.sql
-          # public already exists in every Supabase project
-          sed -i -E '/^CREATE SCHEMA public;/d; /^COMMENT ON SCHEMA public /d' schema.sql
+          # public already exists in every Supabase project, and default
+          # privileges belong to Supabase's internal roles (staging has its own).
+          sed -i -E '/^CREATE SCHEMA public;/d; /^COMMENT ON SCHEMA public /d; /^ALTER DEFAULT PRIVILEGES /d' schema.sql
           echo "Tables found: $(grep -c '^CREATE TABLE' schema.sql)"
           echo "Policies found: $(grep -c '^CREATE POLICY' schema.sql)"
+          echo "Statements needing Supabase's internal roles (should be 0): $(grep -c 'supabase_admin\|supabase_auth_admin\|supabase_storage_admin' schema.sql || true)"
+
+      - name: Keep a copy of the structure file
+        uses: actions/upload-artifact@v4
+        with:
+          name: schema-sql
+          path: schema.sql
+          retention-days: 3
 
       - name: Write structure to staging
         env:
@@ -57,7 +66,8 @@ jobs:
           EXISTING=$(docker run --rm postgres:17 \
             psql "$STAGING_DB_URL" -tAc "select count(*) from information_schema.tables where table_schema = 'public'")
           [ "$EXISTING" = "0" ] || { echo "Staging already has $EXISTING tables. Reset it before copying again."; exit 1; }
-          docker run --rm -i postgres:17 \
-            psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 --single-transaction -q < schema.sql
+          # -f (not stdin) so an error names the exact line in schema.sql.
+          docker run --rm -v "$PWD:/work" postgres:17 \
+            psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 --single-transaction -q -f /work/schema.sql
           docker run --rm postgres:17 \
             psql "$STAGING_DB_URL" -tAc "select 'Staging now has ' || count(*) || ' tables' from information_schema.tables where table_schema = 'public'"
