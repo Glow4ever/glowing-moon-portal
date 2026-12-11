@@ -1,0 +1,61 @@
+# Copies the STRUCTURE of the live database (tables, columns, security rules,
+# functions, triggers) into the staging database. No client data is copied.
+#
+# Run it from GitHub: Actions tab -> "Copy database structure to staging"
+# -> Run workflow. It only ever READS the live database.
+#
+# Needs two repository secrets (Settings -> Secrets and variables -> Actions):
+#   PROD_DB_URL     connection string of the live project (portal-production)
+#   STAGING_DB_URL  connection string of the staging project (portal-staging)
+
+name: Copy database structure to staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type STAGING to confirm the target is the staging project'
+        required: true
+
+jobs:
+  copy-schema:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Safety checks
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+          CONFIRM: ${{ github.event.inputs.confirm }}
+        run: |
+          set -e
+          [ "$CONFIRM" = "STAGING" ] || { echo "Type STAGING to confirm."; exit 1; }
+          [ -n "$PROD_DB_URL" ] && [ -n "$STAGING_DB_URL" ] || { echo "Both secrets must be set."; exit 1; }
+          # The live project id must appear in the source and never in the target.
+          echo "$PROD_DB_URL" | grep -q "sqakattqftlmstsbxgxw" || { echo "PROD_DB_URL is not the live project."; exit 1; }
+          if echo "$STAGING_DB_URL" | grep -q "sqakattqftlmstsbxgxw"; then echo "STAGING_DB_URL points at the LIVE project. Stopping."; exit 1; fi
+
+      - name: Read structure from live (read only)
+        env:
+          PROD_DB_URL: ${{ secrets.PROD_DB_URL }}
+        run: |
+          set -e
+          docker run --rm -e PGURL="$PROD_DB_URL" postgres:17 \
+            sh -c 'pg_dump "$PGURL" --schema-only --no-owner --schema=public' > schema.sql
+          # public already exists in every Supabase project
+          sed -i -E '/^CREATE SCHEMA public;/d; /^COMMENT ON SCHEMA public /d' schema.sql
+          echo "Tables found: $(grep -c '^CREATE TABLE' schema.sql)"
+          echo "Policies found: $(grep -c '^CREATE POLICY' schema.sql)"
+
+      - name: Write structure to staging
+        env:
+          STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
+        run: |
+          set -e
+          # Refuse to run twice on top of itself: staging must still be empty.
+          EXISTING=$(docker run --rm -e PGURL="$STAGING_DB_URL" postgres:17 \
+            psql "$PGURL" -tAc "select count(*) from information_schema.tables where table_schema = 'public'")
+          [ "$EXISTING" = "0" ] || { echo "Staging already has $EXISTING tables. Reset it before copying again."; exit 1; }
+          docker run --rm -i -e PGURL="$STAGING_DB_URL" postgres:17 \
+            psql "$PGURL" -v ON_ERROR_STOP=1 --single-transaction -q < schema.sql
+          docker run --rm -e PGURL="$STAGING_DB_URL" postgres:17 \
+            psql "$PGURL" -tAc "select 'Staging now has ' || count(*) || ' tables' from information_schema.tables where table_schema = 'public'"
