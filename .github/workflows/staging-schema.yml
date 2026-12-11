@@ -51,11 +51,13 @@ jobs:
           STAGING_DB_URL: ${{ secrets.STAGING_DB_URL }}
         run: |
           set -e
+          # The connection string is passed straight to psql inside the
+          # container (the runner expands $STAGING_DB_URL; GitHub masks it in logs).
           # Refuse to run twice on top of itself: staging must still be empty.
-          EXISTING=$(docker run --rm -e PGURL="$STAGING_DB_URL" postgres:17 \
-            psql "$PGURL" -tAc "select count(*) from information_schema.tables where table_schema = 'public'")
+          EXISTING=$(docker run --rm postgres:17 \
+            psql "$STAGING_DB_URL" -tAc "select count(*) from information_schema.tables where table_schema = 'public'")
           [ "$EXISTING" = "0" ] || { echo "Staging already has $EXISTING tables. Reset it before copying again."; exit 1; }
-          docker run --rm -i -e PGURL="$STAGING_DB_URL" postgres:17 \
-            psql "$PGURL" -v ON_ERROR_STOP=1 --single-transaction -q < schema.sql
-          docker run --rm -e PGURL="$STAGING_DB_URL" postgres:17 \
-            psql "$PGURL" -tAc "select 'Staging now has ' || count(*) || ' tables' from information_schema.tables where table_schema = 'public'"
+          docker run --rm -i postgres:17 \
+            psql "$STAGING_DB_URL" -v ON_ERROR_STOP=1 --single-transaction -q < schema.sql
+          docker run --rm postgres:17 \
+            psql "$STAGING_DB_URL" -tAc "select 'Staging now has ' || count(*) || ' tables' from information_schema.tables where table_schema = 'public'"
