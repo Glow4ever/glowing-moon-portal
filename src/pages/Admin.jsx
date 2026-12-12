@@ -771,7 +771,7 @@ export default function Admin() {
                             value={editingClient.delivery_start_date || ''}
                             onChange={e => setEditingClient(p => ({...p, delivery_start_date: e.target.value || null}))}
                           />
-                          <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>Starts the weekly rhythm: review weeks 1 and 3, two-week note week 2, monthly report week 4. Leave blank while onboarding. No reports or reminders until it is set.</div>
+                          <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>Starts the weekly rhythm: review weeks 1 and 3. The monthly report goes out the first Monday of each month. Leave blank while onboarding. No reports or reminders until it is set.</div>
                           {previewText && <div style={{ fontSize: '12px', color: 'var(--gold-light)', marginTop: '6px' }}>{previewText}</div>}
                         </div>
                         <div className={styles.field}>
