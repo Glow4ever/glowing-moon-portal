@@ -10,10 +10,12 @@
 // A client with no delivery_start_date is ONBOARDING: the delivery clock is
 // off, so no reports are drafted and no delivery reminders go out.
 //
-// Weeks run Monday to Sunday. The rhythm is a 4-week cycle:
-//   standard:     W1 delivery | W2 quiet         | W3 delivery | W4 monthly report
-//   operational:  W1 delivery | W2 quiet         | W3 delivery | W4 monthly recap
-// Every 12 weeks of the client's own quarter, the quarterly call reminder
+// Weeks run Monday to Sunday. Review sends follow a 4-week cycle:
+//   W1 delivery | W2 quiet | W3 delivery | W4 quiet
+// The monthly report (recap for operational clients) follows the CALENDAR
+// month, not the cycle: it goes out the week of the first Monday of each
+// month and covers the whole previous month. It can land in any cycle week,
+// including a delivery week. Every 12 weeks of the client's own quarter, the quarterly call reminder
 // starts at week 9 and clears once the call is marked booked.
 //
 // Everything else should call weekPlan(client, today) and never work out the
@@ -82,6 +84,12 @@ function templateFor(client) {
   return client?.primary_frame === 'operations' ? 'operational' : 'standard'
 }
 
+// Text for the monthly recap item, per template.
+const RECAP_TEXT = {
+  standard: { text: 'Monthly report goes out (draft arrives by email)', short: 'monthly report week' },
+  operational: { text: 'Monthly recap goes out (write your summary first)', short: 'monthly recap week' },
+}
+
 const TEMPLATES = {
   standard: {
     1: { kind: 'delivery', text: 'Send review cycle', short: 'delivery week' },
@@ -90,13 +98,13 @@ const TEMPLATES = {
     // 2: { kind: 'note', text: 'Two-week note goes out', short: 'two-week note week' },
     2: null,
     3: { kind: 'delivery', text: 'Send review cycle', short: 'delivery week' },
-    4: { kind: 'report', text: 'Monthly report goes out', short: 'monthly report week' },
+    4: null,
   },
   operational: {
     1: { kind: 'delivery', text: 'Send review cycle', short: 'delivery week' },
     2: null,
     3: { kind: 'delivery', text: 'Send review cycle', short: 'delivery week' },
-    4: { kind: 'report', text: 'Monthly recap goes out', short: 'monthly recap week' },
+    4: null,
   },
 }
 
@@ -105,6 +113,27 @@ const TEMPLATES = {
 function quarterlyCallDue(quarter, bookedAt) {
   if (!quarter || quarter.weekInQuarter < 9) return false
   return !(bookedAt && new Date(bookedAt) >= quarter.quarterStart)
+}
+
+// The monthly recap for the week starting weekStart (a Monday). It goes out
+// the week whose Monday is the first Monday of a calendar month (day 1 to 7)
+// and covers the whole previous month. If the client's delivery started
+// during that month the period starts at their first week and is partial.
+// Nothing is due if delivery started after the month ended.
+function recapFor(weekStart, deliveryStart) {
+  if (weekStart.getUTCDate() > 7) return null
+  const y = weekStart.getUTCFullYear()
+  const m = weekStart.getUTCMonth()
+  const monthFirst = new Date(Date.UTC(y, m - 1, 1))
+  const monthLast = new Date(Date.UTC(y, m, 0))
+  if (deliveryStart > monthLast) return null
+  const partial = deliveryStart > monthFirst
+  return {
+    periodStart: partial ? deliveryStart : monthFirst,
+    periodEnd: monthLast,
+    partial,
+    monthLabel: monthFirst.toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' }),
+  }
 }
 
 // Monday of the next delivery week after the current one.
@@ -122,6 +151,7 @@ function nextDeliveryStart(cad, template) {
 //   cycle     cycle position (active only)
 //   quarter   quarter position (null if no onboard/delivery date yet)
 //   items     [{ kind: 'delivery' | 'note' | 'report' | 'call', text }]
+//   recap     this week's monthly recap window (or null): periodStart, periodEnd, partial
 //   weekLabel short name of this week, e.g. 'two-week note week'
 //   nextDelivery  Date of the next delivery week's Monday (active only)
 //   chip      one line for the client card
@@ -129,7 +159,7 @@ function weekPlan(client, today, opts = {}) {
   const template = templateFor(client)
   const anchor = anchorFor(client)
   const quarter = quarterFor(quarterAnchorFor(client), today)
-  const base = { template, quarter, items: [], cycle: null, weekLabel: null, nextDelivery: null }
+  const base = { template, quarter, items: [], cycle: null, weekLabel: null, nextDelivery: null, recap: null }
 
   if (!anchor) {
     return { ...base, status: 'onboarding', chip: 'Onboarding' }
@@ -143,10 +173,16 @@ function weekPlan(client, today, opts = {}) {
   const slot = TEMPLATES[template][cycle.weekInCycle]
   const items = []
   if (slot) items.push({ kind: slot.kind, text: slot.text })
+  const recap = recapFor(cycle.weekStart, cycle.start)
+  if (recap) items.push({ kind: 'report', text: RECAP_TEXT[template].text })
   if (quarterlyCallDue(quarter, opts.quarterlyCallBookedAt ?? client.quarterly_call_booked_at)) {
     items.push({ kind: 'call', text: 'Book quarterly call (quarter ends ' + shortDate(quarter.quarterEnd) + ')' })
   }
-  const weekLabel = slot ? slot.short : 'quiet week'
+  const recapShort = recap ? RECAP_TEXT[template].short : null
+  const weekLabel = slot && recap ? slot.short.replace(/ week$/, '') + ' + ' + recapShort
+    : slot ? slot.short
+    : recap ? recapShort
+    : 'quiet week'
   const chip = (quarter ? 'Q' + quarter.quarterNumber + ', week ' + quarter.weekInQuarter + ', ' : '') + weekLabel
 
   return {
@@ -154,6 +190,7 @@ function weekPlan(client, today, opts = {}) {
     status: 'active',
     cycle,
     items,
+    recap,
     weekLabel,
     nextDelivery: nextDeliveryStart(cycle, template),
     chip,
@@ -167,5 +204,5 @@ function shortDate(d) {
 module.exports = {
   DAY, parseDate, iso, addDays, todayUTC, mondayOnOrBefore,
   cadenceFor, quarterFor, anchorFor, quarterAnchorFor, templateFor,
-  quarterlyCallDue, weekPlan, shortDate,
+  quarterlyCallDue, recapFor, weekPlan, shortDate,
 }
