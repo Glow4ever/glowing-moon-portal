@@ -137,8 +137,8 @@ export default function ThisWeek() {
                 <div style={{ marginTop: '10px' }}>
                   {row.items.map((item, i) => (
                     <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '6px 0', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '13px', color: item.done ? 'var(--teal)' : 'var(--text)' }}>
-                        {item.done ? '✓' : '○'}&nbsp; {item.text}{item.done ? ' (sent)' : ''}
+                      <span style={{ fontSize: '13px', color: item.done ? 'var(--teal)' : item.level === 'alert' ? 'var(--coral)' : item.level === 'warn' ? 'var(--gold-light)' : item.kind === 'pulse' ? 'var(--text2)' : 'var(--text)' }}>
+                        {item.done ? '✓' : item.kind === 'pulse' ? '›' : '○'}&nbsp; {item.text}{item.done ? ' (sent)' : ''}
                       </span>
                       {item.kind === 'review' && !item.done && (
                         <button className={styles.editBtn} onClick={() => openFor(row, '/content-bank')}>
