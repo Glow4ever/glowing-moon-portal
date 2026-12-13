@@ -26,6 +26,7 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 function previewText(plan) {
   if (plan.status === 'onboarding') return 'Onboarding. Delivery clock is off.'
   if (plan.status === 'upcoming') return 'Delivery starts ' + shortDate(plan.startsOn) + '.'
+  if (!plan.cycle) return 'Pulse: this week runs on calls. ' + (plan.weekLabel ? 'This week: ' + plan.weekLabel + '.' : '')
   return 'This week is week ' + plan.cycle.weekInCycle + ' of 4 (' + plan.weekLabel.replace(/ week$/, '') + ').' +
     (plan.nextDelivery ? ' Next delivery: ' + shortDate(plan.nextDelivery) + '.' : '')
 }
@@ -101,6 +102,9 @@ function serialize(client, plan, items, owner, draftReady, mine) {
       kind: i.kind,
       text: i.text,
       done: !!i.done,
+      level: i.level || undefined,
+      action: i.action || undefined,
+      callId: i.callId || undefined,
       draftReady: i.kind === 'report' ? draftReady : undefined,
     })),
   }
