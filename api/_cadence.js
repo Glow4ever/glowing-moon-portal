@@ -18,6 +18,17 @@
 // including a delivery week. Every 12 weeks of the client's own quarter, the quarterly call reminder
 // starts at week 9 and clears once the call is marked booked.
 //
+// PULSE clients (service_tier = 'pulse') do not follow the 4-week cycle.
+// Their week is built from their calls (opts.calls): each call starts a chain
+//   call (day 0) -> edit and schedule by day E -> client review to day E+R
+//   -> first post the day after
+// with E = edit_window_days (default 3) and R = review_window_days
+// (default 4), so the first post lands on day 8. A missed call does not
+// skip its delivery: it is built from bank content instead. Cover is how
+// many weeks of posting the bank can carry (opts.coverWeeks, worked out by
+// _weekitems.js). The monthly report follows the calendar month as for
+// everyone else.
+//
 // Everything else should call weekPlan(client, today) and never work out the
 // week itself. The browser never works out the week: it asks api/week-plan.js.
 
@@ -79,13 +90,15 @@ function quarterAnchorFor(client) {
   return client?.retainer_start_date || client?.delivery_start_date || null
 }
 
-// Which cadence template a client follows. Pulse gets its own in Session 6.
+// Which cadence template a client follows.
 function templateFor(client) {
+  if (client?.service_tier === 'pulse') return 'pulse'
   return client?.primary_frame === 'operations' ? 'operational' : 'standard'
 }
 
 // Text for the monthly recap item, per template.
 const RECAP_TEXT = {
+  pulse: { text: 'Monthly report goes out (draft arrives by email)', short: 'monthly report week' },
   standard: { text: 'Monthly report goes out (draft arrives by email)', short: 'monthly report week' },
   operational: { text: 'Monthly recap goes out (write your summary first)', short: 'monthly recap week' },
 }
@@ -145,16 +158,151 @@ function nextDeliveryStart(cad, template) {
   return null
 }
 
+
+// ---------- Pulse ----------
+
+const PULSE_POSTS_PER_WEEK = 4      // the posting floor; cover is measured in it
+const COVER_WARN_WEEKS = 2          // flag when cover drops below this
+const UNMARKED_GRACE_HOURS = 3      // after a call ends, before asking if it happened
+const LIVE_STATUSES = ['scheduled', 'done', 'missed']
+
+// The calendar day a call falls on in the client's own time zone.
+function callDay(call, tz) {
+  const parts = {}
+  new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date(call.scheduled_at)).forEach(p => { parts[p.type] = p.value })
+  return parseDate(parts.year + '-' + parts.month + '-' + parts.day)
+}
+
+function dayName(d) {
+  return d.toLocaleDateString('en-US', { weekday: 'short', timeZone: 'UTC' }) + ' ' + shortDate(d)
+}
+
+// The chain of dates that hangs off one call.
+function chainFor(call, client) {
+  const edit = client.edit_window_days ?? 3
+  const review = client.review_window_days ?? 4
+  const day = callDay(call, client.call_timezone)
+  const editBy = addDays(day, edit)
+  const reviewTo = addDays(editBy, review)
+  return { call, day, editBy, reviewTo, firstPost: addDays(reviewTo, 1) }
+}
+
+// A missed call counts as made up once a later call points back at it.
+function makeupFor(missed, calls) {
+  return calls.find(c => c.rescheduled_from === missed.id && (c.status === 'scheduled' || c.status === 'done')) || null
+}
+
+function coverText(w) {
+  return 'Cover ' + w + ' wk' + (w === 1 ? '' : 's')
+}
+
+function pulseWeek(client, today, opts) {
+  const now = opts.now || new Date()
+  const weekStart = mondayOnOrBefore(today)
+  const weekEnd = addDays(weekStart, 6)
+  const calls = (opts.calls || [])
+    .filter(c => LIVE_STATUSES.includes(c.status))
+    .sort((a, b) => new Date(a.scheduled_at) - new Date(b.scheduled_at))
+  const chains = calls.map(c => chainFor(c, client))
+  const coverWeeks = typeof opts.coverWeeks === 'number' ? opts.coverWeeks : null
+
+  const items = []
+  const lines = []
+
+  // One line per call whose chain touches this week.
+  for (const ch of chains) {
+    if (ch.firstPost < weekStart || ch.day > weekEnd) continue
+    if (ch.call.rescheduled_from) {
+      lines.push('Makeup call ' + dayName(ch.day) + (ch.call.status === 'done' ? ' · done, footage adds to the bank' : ' · footage adds to the bank'))
+    } else if (ch.call.status === 'missed') {
+      const mk = makeupFor(ch.call, calls)
+      lines.push('Missed ' + dayName(ch.day) +
+        ' · ' + (mk ? 'makeup ' + dayName(callDay(mk, client.call_timezone)) : 'makeup not booked') +
+        ' · delivery from bank due ' + dayName(ch.editBy))
+    } else {
+      lines.push('Call ' + dayName(ch.day) + ' · edit by ' + dayName(ch.editBy) +
+        ' · review to ' + dayName(ch.reviewTo) + ' · first post ' + dayName(ch.firstPost))
+    }
+  }
+  if (lines.length && coverWeeks !== null) lines[lines.length - 1] += ' · ' + coverText(coverWeeks)
+  for (const t of lines) items.push({ kind: 'pulse', text: t })
+
+  // A delivery is due this week for every regular call whose edit deadline
+  // falls in it, including missed calls (built from the bank). Makeup calls
+  // do not add a delivery: the missed call's delivery already went out on
+  // time from the bank, and the makeup footage refills the bank.
+  const regular = chains.filter(ch => !ch.call.rescheduled_from)
+  regular.forEach((ch, i) => {
+    if (ch.editBy < weekStart || ch.editBy > weekEnd) return
+    const next = regular.slice(i + 1).find(n => n.day > ch.day)
+    items.push({
+      kind: 'delivery',
+      text: (ch.call.status === 'missed' ? 'Send delivery from bank' : 'Send delivery') + ' (due ' + dayName(ch.editBy) + ')',
+      callId: ch.call.id,
+      fromBank: ch.call.status === 'missed',
+      since: ch.day,
+      until: next ? next.day : addDays(ch.day, 14),
+    })
+  })
+
+  // Calls that ended a while ago and were never marked.
+  for (const c of calls) {
+    if (c.status !== 'scheduled') continue
+    const end = new Date(c.scheduled_at).getTime() + ((c.duration_minutes || 60) + UNMARKED_GRACE_HOURS * 60) * 60000
+    if (end < now.getTime()) {
+      items.push({ kind: 'flag', level: 'warn', callId: c.id, action: 'mark_call',
+        text: 'Did the ' + dayName(callDay(c, client.call_timezone)) + ' call happen? Mark it done or missed' })
+    }
+  }
+
+  // Missed calls in the last two weeks with no makeup booked.
+  for (const c of calls) {
+    if (c.status !== 'missed' || makeupFor(c, calls)) continue
+    if (new Date(c.scheduled_at) < addDays(today, -14)) continue
+    items.push({ kind: 'flag', level: 'warn', callId: c.id, action: 'send_makeup',
+      text: 'Makeup call not booked (' + dayName(callDay(c, client.call_timezone)) + ' call missed). Review and send the makeup message' })
+  }
+
+  // At risk until a call actually happens; red after two misses in a row.
+  const past = calls.filter(c => (c.status === 'done' || c.status === 'missed') && new Date(c.scheduled_at) <= now)
+  const last = past[past.length - 1]
+  const prev = past[past.length - 2]
+  let risk = null
+  if (last && last.status === 'missed') {
+    risk = prev && prev.status === 'missed' ? 'two_missed' : 'at_risk'
+    items.push(risk === 'two_missed'
+      ? { kind: 'flag', level: 'alert', text: 'Two calls missed in a row' + (coverWeeks !== null ? ' · ' + coverText(coverWeeks) + ' left' : '') + '. Decide next steps with the client' }
+      : { kind: 'flag', level: 'warn', text: 'At risk: last call missed. Reach out personally before the next call' })
+  }
+
+  if (coverWeeks !== null && coverWeeks < COVER_WARN_WEEKS) {
+    items.push({ kind: 'flag', level: 'alert', text: 'Cover low: ' + coverWeeks + ' wk' + (coverWeeks === 1 ? '' : 's') + ' of posts left in the bank' })
+  }
+
+  const upcoming = regular.filter(ch => ch.editBy > weekEnd)
+  const callThisWeek = chains.some(ch => ch.day >= weekStart && ch.day <= weekEnd)
+  return {
+    items,
+    callThisWeek,
+    risk,
+    coverWeeks,
+    nextDelivery: upcoming.length ? upcoming[0].editBy : null,
+  }
+}
+
 // What is due for a client this week. Returns:
 //   status    'onboarding' (no delivery week 1), 'upcoming' (starts later), 'active'
-//   template  'standard' | 'operational'
-//   cycle     cycle position (active only)
+//   template  'standard' | 'operational' | 'pulse'
+//   cycle     cycle position (active, non-Pulse only)
 //   quarter   quarter position (null if no onboard/delivery date yet)
 //   items     [{ kind: 'delivery' | 'note' | 'report' | 'call', text }]
 //   recap     this week's monthly recap window (or null): periodStart, periodEnd, partial
 //   weekLabel short name of this week, e.g. 'two-week note week'
 //   nextDelivery  Date of the next delivery week's Monday (active only)
 //   chip      one line for the client card
+//   pulse     Pulse only: { callThisWeek, risk, coverWeeks }
+// opts (Pulse): calls (rows from the calls table), coverWeeks, now.
 function weekPlan(client, today, opts = {}) {
   const template = templateFor(client)
   const anchor = anchorFor(client)
@@ -164,6 +312,35 @@ function weekPlan(client, today, opts = {}) {
   if (!anchor) {
     return { ...base, status: 'onboarding', chip: 'Onboarding' }
   }
+  if (template === 'pulse') {
+    const startsOn = mondayOnOrBefore(parseDate(anchor))
+    if (today < startsOn) {
+      return { ...base, status: 'upcoming', startsOn, chip: 'Delivery starts ' + shortDate(startsOn) }
+    }
+    const pw = pulseWeek(client, today, opts)
+    const items = [...pw.items]
+    const recap = recapFor(mondayOnOrBefore(today), startsOn)
+    if (recap) items.push({ kind: 'report', text: RECAP_TEXT.pulse.text })
+    if (quarterlyCallDue(quarter, opts.quarterlyCallBookedAt ?? client.quarterly_call_booked_at)) {
+      items.push({ kind: 'call', text: 'Book quarterly call (quarter ends ' + shortDate(quarter.quarterEnd) + ')' })
+    }
+    const parts = [pw.callThisWeek ? 'call week' : 'between calls']
+    if (recap) parts.push('monthly report')
+    const weekLabel = parts.join(' + ')
+    const chip = (quarter ? 'Q' + quarter.quarterNumber + ', week ' + quarter.weekInQuarter + ', ' : '') + 'Pulse, ' + weekLabel +
+      (pw.coverWeeks !== null ? ' · ' + coverText(pw.coverWeeks) : '')
+    return {
+      ...base,
+      status: 'active',
+      items,
+      recap,
+      weekLabel,
+      nextDelivery: pw.nextDelivery,
+      chip,
+      pulse: { callThisWeek: pw.callThisWeek, risk: pw.risk, coverWeeks: pw.coverWeeks },
+    }
+  }
+
   const cycle = cadenceFor(anchor, today)
   if (!cycle) {
     const startsOn = mondayOnOrBefore(parseDate(anchor))
@@ -205,4 +382,5 @@ module.exports = {
   DAY, parseDate, iso, addDays, todayUTC, mondayOnOrBefore,
   cadenceFor, quarterFor, anchorFor, quarterAnchorFor, templateFor,
   quarterlyCallDue, recapFor, weekPlan, shortDate,
+  callDay, chainFor, PULSE_POSTS_PER_WEEK, COVER_WARN_WEEKS,
 }
