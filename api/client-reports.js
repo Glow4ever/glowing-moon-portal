@@ -4,17 +4,17 @@
 // (admin copied) that they're ready. Nothing goes to a client until a
 // person reviews and clicks Send on the Reports page.
 //
-// Schedules follow each client's weekly rhythm (see _cadence.js weekPlan),
-// which alternates so a client hears from GMM once a week:
-//   Week 1 review cycle, week 2 two-week note, week 3 review cycle,
-//   week 4 monthly report.
+// Schedules come from each client's weekly plan (see _cadence.js weekPlan).
+// The monthly report goes out the week of the first Monday of each calendar
+// month and covers the whole previous month (partial for a client whose
+// delivery started during that month). Review sends are separate and follow
+// the two-week cycle.
 // Clients with no Delivery week 1 are onboarding and get nothing.
-// Drafts are created at the start of the week they go out, covering
-// everything since the previous report. Window boundaries never move,
-// so each draft is created once whether it's sent, cancelled or ignored.
+// Windows never move, so each draft is created once whether it's sent,
+// cancelled or ignored.
 //
-// Operations clients (primary_frame = 'operations') skip the two-week
-// note and get a monthly recap built around a summary admin writes.
+// Operations clients (primary_frame = 'operations') get a monthly recap
+// built around a summary admin writes.
 
 const { createClient } = require('@supabase/supabase-js')
 const { Resend } = require('resend')
@@ -24,7 +24,7 @@ const { loadTeam, routingFor } = require('./_team')
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 const resend = new Resend(process.env.RESEND_API_KEY)
 
-const SUMMARY_PLACEHOLDER = '[YOUR SUMMARY: 2-4 sentences on what we accomplished together these past four weeks.]'
+const SUMMARY_PLACEHOLDER = '[YOUR SUMMARY: 2-4 sentences on what we accomplished together this past month.]'
 
 function fmt(s) {
   return parseDate(s).toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' })
@@ -50,6 +50,22 @@ async function draftExists(clientId, reportType, periodStart, periodEnd) {
     .gte('created_at', since)
     .limit(1)
   return !!(recent && recent.length)
+}
+
+// A monthly report already exists that covers (most of) this month's end.
+// Reports made under the old 4-week cycle end a few days before month end,
+// so this also stops the switch to calendar months from sending a client a
+// second report for the same month. Ends within 6 days of the month's last
+// day count as covering it.
+async function monthCovered(clientId, periodEnd) {
+  const floor = iso(addDays(parseDate(periodEnd), -6))
+  const { data } = await supabase
+    .from('client_report_drafts')
+    .select('id')
+    .eq('client_id', clientId).eq('report_type', 'month_in_review')
+    .gte('period_end', floor)
+    .limit(1)
+  return !!(data && data.length)
 }
 
 function roiLinesFor(client) {
@@ -145,7 +161,7 @@ async function buildCredibilityMonthly(client, periodStart, periodEnd, isPartial
 
   let draft = isPartial
     ? `Your first few weeks are in the books! Here's where things stand as we get rolling.\n\n`
-    : `Here's your month in review, a look back at what the last few weeks added up to.\n\n`
+    : `Here's your month in review, a look back at what last month added up to.\n\n`
 
   const roiLines = roiLinesFor(client)
   if (roiLines.length > 0) {
@@ -329,14 +345,15 @@ module.exports = async function handler(req, res) {
       }
     }
 
-    // ---------- WEEK 4: MONTHLY REPORT (all clients) ----------
-    if (plan.items.some(i => i.kind === 'report')) {
-      const periodEnd = iso(addDays(cad.cycleStart, 20))
-      if (!(await draftExists(client.id, 'month_in_review', periodStart, periodEnd))) {
+    // ---------- MONTHLY REPORT (all clients, first Monday of the month) ----------
+    if (plan.recap) {
+      const recapStart = iso(plan.recap.periodStart)
+      const recapEnd = iso(plan.recap.periodEnd)
+      if (!(await draftExists(client.id, 'month_in_review', recapStart, recapEnd)) && !(await monthCovered(client.id, recapEnd))) {
         const draft = isOperations
-          ? await buildOperationsMonthly(client, periodStart, periodEnd)
-          : await buildCredibilityMonthly(client, periodStart, periodEnd, cad.cycleIndex === 0)
-        await saveDraft(client, 'month_in_review', periodStart, periodEnd, draft, isOperations ? 'monthly recap' : 'monthly report', created)
+          ? await buildOperationsMonthly(client, recapStart, recapEnd)
+          : await buildCredibilityMonthly(client, recapStart, recapEnd, plan.recap.partial)
+        await saveDraft(client, 'month_in_review', recapStart, recapEnd, draft, isOperations ? 'monthly recap' : 'monthly report', created)
       }
     }
   }
