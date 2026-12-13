@@ -69,8 +69,12 @@ function shell(title, intro, bodyRows) {
 
 function clientBlock(name, weekLabel, items) {
   const lines = items.map(i => {
-    const mark = i.done ? '&#10003;' : '&#9675;'
-    const color = i.done ? '#5DCAA5' : '#ffffff'
+    const mark = i.done ? '&#10003;' : i.kind === 'pulse' ? '&#8250;' : '&#9675;'
+    const color = i.done ? '#5DCAA5'
+      : i.level === 'alert' ? '#E8836B'
+      : i.level === 'warn' ? '#D3C9A7'
+      : i.kind === 'pulse' ? '#aaaaaa'
+      : '#ffffff'
     const suffix = i.done ? ' <span style="color:#555;">(sent)</span>' : ''
     return `<div style="font-size:14px;color:${color};line-height:1.8;">${mark}&nbsp; ${i.text}${suffix}</div>`
   }).join('')
@@ -99,7 +103,7 @@ async function sendMonday(group, today) {
   const { rows, onboarding, routing } = group
   const withItems = rows.filter(r => r.items.length > 0)
   if (withItems.length === 0 && onboarding.length === 0) return { sent: false, reason: 'nothing due' }
-  const body = withItems.map(r => clientBlock(r.client.name, `week ${r.cad.weekInCycle} of 4`, r.items)).join('')
+  const body = withItems.map(r => clientBlock(r.client.name, r.cad ? `week ${r.cad.weekInCycle} of 4` : r.plan.weekLabel, r.items)).join('')
   const quiet = rows.filter(r => r.items.length === 0).map(r => r.client.name)
   const quietLine = quiet.length ? `<p style="margin:16px 0 0;font-size:13px;color:#666;">Nothing due: ${quiet.join(', ')}</p>` : ''
   const onboardingLine = onboarding.length
