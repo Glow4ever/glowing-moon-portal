@@ -317,7 +317,7 @@ module.exports = async function handler(req, res) {
 
   const { data: clients, error: clientsError } = await supabase
     .from('clients')
-    .select('id, name, active, account_manager_id, primary_frame, retainer_start_date, delivery_start_date, time_recovered_hours, time_recovered_value, cost_avoidance_amount, cost_avoidance_label, roi_show_time_hours, roi_show_time_value, roi_show_cost_avoidance')
+    .select('id, name, active, account_manager_id, primary_frame, service_tier, retainer_start_date, delivery_start_date, time_recovered_hours, time_recovered_value, cost_avoidance_amount, cost_avoidance_label, roi_show_time_hours, roi_show_time_value, roi_show_cost_avoidance')
 
   if (clientsError) return res.status(500).json({ error: clientsError.message })
 
@@ -330,14 +330,11 @@ module.exports = async function handler(req, res) {
     const cad = plan.cycle
     const isOperations = client.primary_frame === 'operations'
 
-    // Each report covers everything since the previous one: the last week
-    // of the prior cycle onward. The very first cycle starts at the
-    // client's own start instead.
-    const windowStart = cad.cycleIndex === 0 ? cad.start : addDays(cad.cycleStart, -7)
-    const periodStart = iso(windowStart)
-
-    // ---------- WEEK 2: TWO-WEEK NOTE (credibility clients) ----------
-    if (plan.items.some(i => i.kind === 'note')) {
+    // ---------- WEEK 2: TWO-WEEK NOTE (credibility clients, switched off) ----------
+    // Pulse clients have no 4-week cycle, so cad is null for them.
+    if (cad && plan.items.some(i => i.kind === 'note')) {
+      const windowStart = cad.cycleIndex === 0 ? cad.start : addDays(cad.cycleStart, -7)
+      const periodStart = iso(windowStart)
       const periodEnd = iso(addDays(cad.cycleStart, 6))
       if (!(await draftExists(client.id, 'mid_month', periodStart, periodEnd))) {
         const draft = await buildTwoWeekNote(client, periodStart, periodEnd, iso(cad.weekStart))
