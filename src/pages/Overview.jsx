@@ -400,6 +400,17 @@ export default function Overview() {
                 ))}
               </div>
             )}
+            {client?.footage_upload_url && /^https:\/\/(www\.)?dropbox\.com\//.test(client.footage_upload_url) && (
+              <a
+                href={client.footage_upload_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-gold"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '14px', fontSize: '13px', padding: '8px 16px', textDecoration: 'none' }}
+              >
+                <i className="ti ti-upload" aria-hidden="true" /> Send us footage
+              </a>
+            )}
           </div>
         </div>
       </div>
