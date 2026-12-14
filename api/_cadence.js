@@ -165,6 +165,7 @@ const PULSE_POSTS_PER_WEEK = 4      // the posting floor; cover is measured in i
 const COVER_WARN_WEEKS = 2          // flag when cover drops below this
 const UNMARKED_GRACE_HOURS = 3      // after a call ends, before asking if it happened
 const LIVE_STATUSES = ['scheduled', 'done', 'missed']
+const MIN_CALLS_AHEAD = 2            // flag when fewer regular calls are booked ahead
 
 // The calendar day a call falls on in the client's own time zone.
 function callDay(call, tz) {
@@ -278,6 +279,14 @@ function pulseWeek(client, today, opts) {
     items.push(risk === 'two_missed'
       ? { kind: 'flag', level: 'alert', text: 'Two calls missed in a row' + (coverWeeks !== null ? ' · ' + coverText(coverWeeks) + ' left' : '') + '. Decide next steps with the client' }
       : { kind: 'flag', level: 'warn', text: 'At risk: last call missed. Reach out personally before the next call' })
+  }
+
+  // The standing series is running out: fewer than 2 regular calls booked
+  // in the next six weeks (calls are loaded that far ahead).
+  const ahead = calls.filter(c => c.status === 'scheduled' && !c.rescheduled_from && new Date(c.scheduled_at) > now).length
+  if (ahead < MIN_CALLS_AHEAD) {
+    items.push({ kind: 'flag', level: 'warn',
+      text: (ahead === 0 ? 'No calls booked' : 'Only 1 call booked') + ' in the next 6 weeks. Book the next series in Cal.com' })
   }
 
   if (coverWeeks !== null && coverWeeks < COVER_WARN_WEEKS) {
