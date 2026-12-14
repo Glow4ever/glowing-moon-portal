@@ -12,6 +12,9 @@ export default function ThisWeek() {
   const [data, setData] = useState(null)
   const [error, setError] = useState('')
   const [toast, setToast] = useState('')
+  // Pulse call dialogs: { type: 'mark' | 'makeup' | 'add', row, item, ...fields }
+  const [dialog, setDialog] = useState(null)
+  const [busy, setBusy] = useState(false)
 
   useEffect(() => { load() }, [])
 
@@ -44,6 +47,47 @@ export default function ThisWeek() {
     } else {
       flash('Could not mark the call booked')
     }
+  }
+
+  async function callAction(payload) {
+    const res = await apiFetch('/api/week-plan', { method: 'POST', body: JSON.stringify(payload) })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(json.error || 'Something went wrong')
+    return json
+  }
+
+  async function openMakeup(row, item) {
+    setDialog({ type: 'makeup', row, item, loading: true })
+    try {
+      const d = await callAction({ action: 'makeup_draft', callId: item.callId })
+      setDialog({ type: 'makeup', row, item, to: d.to, subject: d.subject, body: d.body })
+    } catch (err) {
+      setDialog(null)
+      flash(err.message)
+    }
+  }
+
+  async function submitDialog(status) {
+    if (!dialog) return
+    setBusy(true)
+    try {
+      if (dialog.type === 'mark') {
+        await callAction({ action: 'mark_call', callId: dialog.item.callId, status, recordingUrl: dialog.recordingUrl || '' })
+        flash(`${dialog.row.name}: call marked ${status}`)
+      } else if (dialog.type === 'makeup') {
+        if (!window.confirm(`Send this message to ${dialog.to}?`)) { setBusy(false); return }
+        await callAction({ action: 'send_makeup', callId: dialog.item.callId, subject: dialog.subject, body: dialog.body })
+        flash(`Makeup message sent to ${dialog.row.name}`)
+      } else if (dialog.type === 'add') {
+        await callAction({ action: 'add_makeup', callId: dialog.item.callId, when: dialog.when })
+        flash(`${dialog.row.name}: makeup call added`)
+      }
+      setDialog(null)
+      load()
+    } catch (err) {
+      flash(err.message)
+    }
+    setBusy(false)
   }
 
   function openFor(row, path) {
@@ -155,6 +199,26 @@ export default function ThisWeek() {
                           Mark call booked
                         </button>
                       )}
+                      {item.action === 'mark_call' && (
+                        <button className="btn btn-gold" style={smallBtn} onClick={() => setDialog({ type: 'mark', row, item, recordingUrl: '' })}>
+                          Mark the call
+                        </button>
+                      )}
+                      {item.action === 'send_makeup' && (
+                        <>
+                          <button className="btn btn-gold" style={smallBtn} onClick={() => openMakeup(row, item)}>
+                            Write makeup message
+                          </button>
+                          <button className={styles.editBtn} onClick={() => setDialog({ type: 'add', row, item, when: '' })}>
+                            Add makeup call
+                          </button>
+                        </>
+                      )}
+                      {item.action === 'add_makeup' && (
+                        <button className="btn btn-gold" style={smallBtn} onClick={() => setDialog({ type: 'add', row, item, when: '' })}>
+                          Add makeup call
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -184,6 +248,58 @@ export default function ThisWeek() {
             ))}
           </div>
         </>
+      )}
+
+      {dialog && (
+        <div onClick={() => !busy && setDialog(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999, padding: '20px' }}>
+          <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', borderRadius: '12px', padding: '24px', width: '100%', maxWidth: dialog.type === 'makeup' ? '620px' : '440px' }}>
+            {dialog.type === 'mark' && (
+              <>
+                <div style={{ fontSize: '17px', color: 'var(--text1)', marginBottom: '6px' }}>{dialog.row.name}: did the call happen?</div>
+                <div style={{ fontSize: '13px', color: 'var(--text3)', marginBottom: '16px' }}>{dialog.item.text}</div>
+                <label className={styles.label}>Recording link (optional, if it happened)</label>
+                <input className={styles.input} placeholder="https://" value={dialog.recordingUrl} onChange={e => setDialog(d => ({ ...d, recordingUrl: e.target.value }))} />
+                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '18px' }}>
+                  <button className={styles.editBtn} disabled={busy} onClick={() => setDialog(null)}>Cancel</button>
+                  <button className={styles.editBtn} disabled={busy} onClick={() => submitDialog('missed')}>Missed</button>
+                  <button className="btn btn-gold" style={smallBtn} disabled={busy} onClick={() => submitDialog('done')}>It happened</button>
+                </div>
+              </>
+            )}
+            {dialog.type === 'makeup' && (
+              dialog.loading ? <div style={{ color: 'var(--text3)', fontSize: '13px' }}>Writing the draft...</div> : (
+                <>
+                  <div style={{ fontSize: '17px', color: 'var(--text1)', marginBottom: '6px' }}>Makeup message for {dialog.row.name}</div>
+                  <div style={{ fontSize: '12.5px', color: 'var(--text3)', marginBottom: '16px' }}>
+                    {dialog.to ? <>Goes to {dialog.to} from noreply@glowingmoonmedia.com. Replies come to you, and you are copied.</> : <span style={{ color: 'var(--coral)' }}>This client has no notification email on file. Add one in Admin first.</span>}
+                  </div>
+                  <label className={styles.label}>Subject</label>
+                  <input className={styles.input} value={dialog.subject} onChange={e => setDialog(d => ({ ...d, subject: e.target.value }))} />
+                  <label className={styles.label} style={{ marginTop: '12px', display: 'block' }}>Message</label>
+                  <textarea className={styles.input} rows={12} style={{ resize: 'vertical', lineHeight: 1.5 }} value={dialog.body} onChange={e => setDialog(d => ({ ...d, body: e.target.value }))} />
+                  <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '18px' }}>
+                    <button className={styles.editBtn} disabled={busy} onClick={() => setDialog(null)}>Cancel</button>
+                    <button className="btn btn-gold" style={smallBtn} disabled={busy || !dialog.to} onClick={() => submitDialog()}>Send</button>
+                  </div>
+                </>
+              )
+            )}
+            {dialog.type === 'add' && (
+              <>
+                <div style={{ fontSize: '17px', color: 'var(--text1)', marginBottom: '6px' }}>Add {dialog.row.name}'s makeup call</div>
+                <div style={{ fontSize: '13px', color: 'var(--text3)', marginBottom: '16px' }}>
+                  Time is in the client's call time zone ({dialog.row.callTimezone || 'America/New_York'}). The footage refills the bank; the missed call's delivery still goes out on time.
+                </div>
+                <label className={styles.label}>Date and time</label>
+                <input type="datetime-local" className={styles.input} value={dialog.when} onChange={e => setDialog(d => ({ ...d, when: e.target.value }))} />
+                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', marginTop: '18px' }}>
+                  <button className={styles.editBtn} disabled={busy} onClick={() => setDialog(null)}>Cancel</button>
+                  <button className="btn btn-gold" style={smallBtn} disabled={busy || !dialog.when} onClick={() => submitDialog()}>Add call</button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       {toast && (
