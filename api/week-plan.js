@@ -35,7 +35,7 @@ const { createClient } = require('@supabase/supabase-js')
 const { Resend } = require('resend')
 const { iso, addDays, todayUTC, mondayOnOrBefore, weekPlan, shortDate, callDay } = require('./_cadence')
 const { buildWeek } = require('./_weekitems')
-const { loadTeam } = require('./_team')
+const { loadTeam, responsibleId } = require('./_team')
 const { ensureBanks } = require('./_quarter-history')
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
@@ -165,6 +165,7 @@ function serialize(client, plan, items, owner, draftReady, mine) {
     slug: client.slug,
     ownerId: client.account_manager_id || null,
     ownerEmail: owner ? owner.email : null,
+    ownerRole: client.service_tier === 'pulse' && client.producer_id ? 'producer' : 'owner',
     mine,
     status: plan.status,
     callTimezone: client.call_timezone || null,
@@ -344,8 +345,8 @@ The Glowing Moon Media team`
       supabase.from('client_report_drafts').select('client_id').eq('status', 'pending'),
     ])
     const draftClients = new Set((draftsRes.data || []).map(d => d.client_id))
-    const isMine = c => c.account_manager_id === user.id
-    const ownerOf = c => team.find(m => m.user_id === c.account_manager_id) || null
+    const isMine = c => responsibleId(c) === user.id
+    const ownerOf = c => team.find(m => m.user_id === responsibleId(c)) || null
 
     const rows = []
     for (const r of week.rows) {
