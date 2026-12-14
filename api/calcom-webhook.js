@@ -14,8 +14,9 @@
 // what the portal did, so unmatched bookings can be found and fixed.
 //
 // Matching: the client is found from an attendee email (the client's
-// notification email or one of the client's portal logins). The producer is
-// the organizer, matched to a team login by email.
+// notification email or one of the client's portal logins). The call's
+// producer is the organizer, matched to a team login by email; a Pulse
+// client with no producer yet gets that person as their producer.
 
 const crypto = require('crypto')
 const { createClient } = require('@supabase/supabase-js')
@@ -52,7 +53,7 @@ async function findClient(attendees) {
   const emails = (attendees || []).map(a => lower(a && a.email)).filter(Boolean)
   if (!emails.length) return null
   const { data: byNotify } = await supabase
-    .from('clients').select('id, name, producer_id, notification_email, active')
+    .from('clients').select('id, name, producer_id, service_tier, notification_email, active')
   const direct = (byNotify || []).find(c => c.active !== false && emails.includes(lower(c.notification_email)))
   if (direct) return direct
   const { data: logins } = await supabase
@@ -137,7 +138,7 @@ module.exports = async (req, res) => {
     }
 
     const client = old
-      ? (await supabase.from('clients').select('id, name, producer_id').eq('id', old.client_id).maybeSingle()).data
+      ? (await supabase.from('clients').select('id, name, producer_id, service_tier').eq('id', old.client_id).maybeSingle()).data
       : await findClient(p.attendees)
     if (!client) {
       entry.result = 'unmatched: no client with that attendee email'
@@ -184,8 +185,9 @@ module.exports = async (req, res) => {
       return res.status(200).json({ ok: false })
     }
 
-    // Fill in the producer on the client the first time Cal.com assigns one.
-    if (!client.producer_id && producerId) {
+    // Fill in the producer on a Pulse client the first time Cal.com assigns
+    // one. Other clients are left alone: producers only matter for Pulse.
+    if (client.service_tier === 'pulse' && !client.producer_id && producerId) {
       await supabase.from('clients').update({ producer_id: producerId }).eq('id', client.id)
     }
 
