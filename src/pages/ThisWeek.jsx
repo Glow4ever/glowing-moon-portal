@@ -143,6 +143,33 @@ export default function ThisWeek() {
         </>
       )}
 
+      {(data?.calcomIssues || []).length > 0 && (
+        <>
+          <div className={styles.sectionLabel}>Cal.com bookings to check</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '22px' }}>
+            {data.calcomIssues.map(c => {
+              const when = c.start ? new Date(c.start).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/New_York' }) + ' ET' : 'unknown time'
+              const who = c.emails.length ? c.emails.join(', ') : 'no attendee email'
+              const text = c.kind === 'unmatched'
+                ? `Booking for ${when} from ${who} did not match any client. Put that email on the right client (notification email or a login), then have them book again.`
+                : c.kind === 'clash'
+                  ? `Booking for ${when} (${who}) clashes with a call already recorded at that time. Check Cal.com for a double booking and cancel the extra one.`
+                  : `Booking for ${when} (${who}) could not be saved: ${c.detail}`
+              return (
+                <div key={c.id} style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '8px', padding: '8px 12px', fontSize: '13px' }}>
+                  <span style={{ color: 'var(--gold-light)', flex: 1, minWidth: '240px' }}>{text}</span>
+                  <button className={styles.editBtn} onClick={async () => {
+                    try { await callAction({ action: 'dismiss_calcom', id: c.id }); load() } catch (err) { flash(err.message) }
+                  }}>
+                    Dismiss
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+        </>
+      )}
+
       {flags.length > 0 && (
         <>
           <div className={styles.sectionLabel}>Going out in the next 48 hours, not approved</div>
