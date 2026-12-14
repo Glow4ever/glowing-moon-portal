@@ -13,15 +13,93 @@
 //   POST {action:'preview', client:{...}}
 //                             admin only. One line describing this week for
 //                             the dates typed into the Edit panel.
+//
+// Pulse call actions (admin or editor):
+//   POST {action:'mark_call', callId, status:'done'|'missed', recordingUrl?}
+//   POST {action:'makeup_draft', callId}
+//                             returns a subject and message for the producer
+//                             to edit. Nothing is sent.
+//   POST {action:'send_makeup', callId, subject, body}
+//                             emails the client's notification address from
+//                             noreply, with replies going to the sender, and
+//                             records when it was sent.
+//   POST {action:'add_makeup', callId, when:'YYYY-MM-DDTHH:mm'}
+//                             books the makeup call, `when` being wall-clock
+//                             time in the client's call time zone.
 
 const { requireAuth } = require('./_auth')
 const { createClient } = require('@supabase/supabase-js')
-const { iso, addDays, todayUTC, mondayOnOrBefore, weekPlan, shortDate } = require('./_cadence')
+const { Resend } = require('resend')
+const { iso, addDays, todayUTC, mondayOnOrBefore, weekPlan, shortDate, callDay } = require('./_cadence')
 const { buildWeek } = require('./_weekitems')
 const { loadTeam } = require('./_team')
 const { ensureBanks } = require('./_quarter-history')
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
+const resend = new Resend(process.env.RESEND_API_KEY)
+
+// ---------- Pulse call helpers ----------
+
+function dayLong(d) {
+  return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })
+}
+
+// Wall-clock "YYYY-MM-DDTHH:mm" in a time zone -> the real moment (Date).
+function zonedToUtc(local, tz) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(local || '')
+  if (!m) return null
+  const asUtc = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5])
+  let guess = asUtc
+  for (let i = 0; i < 2; i++) {
+    const shown = wallClock(new Date(guess), tz)
+    const sm = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(shown)
+    const shownUtc = Date.UTC(+sm[1], +sm[2] - 1, +sm[3], +sm[4], +sm[5])
+    guess += asUtc - shownUtc
+  }
+  return new Date(guess)
+}
+
+function escapeHtml(t) {
+  return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function makeupEmailHtml(body) {
+  const paras = String(body).split(/\n{2,}/).map(p =>
+    `<p style="margin:0 0 16px;font-size:15px;color:#cccccc;line-height:1.6;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('')
+  return `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#0a0a0b;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="background:#0a0a0b;padding:40px 20px;"><tr><td align="center">
+      <table width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;background:#111113;border-radius:12px;overflow:hidden;border-top:2px solid #D3C9A7;">
+        <tr><td style="padding:40px;">
+          <div style="font-size:13px;letter-spacing:3px;color:#D3C9A7;text-transform:uppercase;font-weight:600;margin-bottom:24px;">Glowing Moon Media</div>
+          ${paras}
+        </td></tr>
+      </table>
+    </td></tr></table>
+  </body></html>`
+}
+
+// A call plus its client, or an error response already sent.
+async function loadCall(callId, res) {
+  if (!callId) { res.status(400).json({ error: 'callId required' }); return null }
+  const { data: call } = await supabase.from('calls').select('*').eq('id', callId).maybeSingle()
+  if (!call) { res.status(404).json({ error: 'Call not found' }); return null }
+  const { data: client } = await supabase
+    .from('clients').select('id, name, notification_email, call_timezone, producer_id, service_tier')
+    .eq('id', call.client_id).maybeSingle()
+  if (!client) { res.status(404).json({ error: 'Client not found' }); return null }
+  return { call, client }
+}
+
+// The next regular call after this one, for "before your next session".
+async function nextCallAfter(call) {
+  const { data } = await supabase
+    .from('calls').select('scheduled_at')
+    .eq('client_id', call.client_id).eq('status', 'scheduled')
+    .is('rescheduled_from', null)
+    .gt('scheduled_at', call.scheduled_at)
+    .order('scheduled_at').limit(1)
+  return data && data[0] ? data[0] : null
+}
 
 function previewText(plan) {
   if (plan.status === 'onboarding') return 'Onboarding. Delivery clock is off.'
@@ -86,6 +164,7 @@ function serialize(client, plan, items, owner, draftReady, mine) {
     ownerEmail: owner ? owner.email : null,
     mine,
     status: plan.status,
+    callTimezone: client.call_timezone || null,
     chip: plan.chip,
     weekLabel: plan.weekLabel,
     weekInCycle: plan.cycle ? plan.cycle.weekInCycle : null,
@@ -137,10 +216,98 @@ module.exports = async function handler(req, res) {
         const c = body.client || {}
         const plan = weekPlan({
           primary_frame: c.primary_frame || 'operations',
+          service_tier: c.service_tier || null,
           retainer_start_date: c.retainer_start_date || null,
           delivery_start_date: c.delivery_start_date || null,
         }, todayUTC())
         return res.status(200).json({ text: previewText(plan) })
+      }
+
+      if (body.action === 'mark_call') {
+        const found = await loadCall(body.callId, res)
+        if (!found) return
+        if (!['done', 'missed'].includes(body.status)) return res.status(400).json({ error: 'status must be done or missed' })
+        const update = { status: body.status }
+        if (body.status === 'done' && body.recordingUrl) {
+          const url = String(body.recordingUrl).trim()
+          if (!/^https:\/\/\S+$/.test(url) || url.length > 2000) return res.status(400).json({ error: 'Recording link must start with https://' })
+          update.recording_url = url
+        }
+        const { error } = await supabase.from('calls').update(update).eq('id', found.call.id)
+        if (error) return res.status(500).json({ error: error.message })
+        return res.status(200).json({ ok: true })
+      }
+
+      if (body.action === 'makeup_draft') {
+        const found = await loadCall(body.callId, res)
+        if (!found) return
+        const { call, client } = found
+        if (call.status !== 'missed') return res.status(400).json({ error: 'Only a missed call gets a makeup message' })
+        const missed = callDay(call, client.call_timezone)
+        const next = await nextCallAfter(call)
+        const nextLine = next
+          ? ` before your next session on ${dayLong(callDay(next, client.call_timezone))}`
+          : ''
+        const subject = `We missed you on ${dayLong(missed)}. Let's find a makeup time`
+        const text =
+`Hi ${client.name},
+
+We missed you on our call ${dayLong(missed)}. No problem, these things happen. Let's get a makeup call on the calendar${nextLine}, so your content keeps flowing on schedule.
+
+Just reply to this email with a couple of times that work for you, and we'll lock one in.
+
+In the meantime, your posts keep going out on time from the content we already have.
+
+The Glowing Moon Media team`
+        return res.status(200).json({ to: client.notification_email || null, subject, body: text })
+      }
+
+      if (body.action === 'send_makeup') {
+        const found = await loadCall(body.callId, res)
+        if (!found) return
+        const { call, client } = found
+        if (call.status !== 'missed') return res.status(400).json({ error: 'Only a missed call gets a makeup message' })
+        if (!client.notification_email) return res.status(400).json({ error: `${client.name} has no notification email on file` })
+        const subject = String(body.subject || '').trim().slice(0, 200)
+        const text = String(body.body || '').trim().slice(0, 5000)
+        if (!subject || !text) return res.status(400).json({ error: 'Subject and message are required' })
+        const payload = {
+          from: 'Glowing Moon Media <noreply@glowingmoonmedia.com>',
+          to: [client.notification_email],
+          subject,
+          html: makeupEmailHtml(text),
+          text,
+        }
+        if (user.email) { payload.replyTo = user.email; payload.cc = [user.email] }
+        const sent = await resend.emails.send(payload)
+        if (sent && sent.error) return res.status(502).json({ error: 'Email could not be sent' })
+        await supabase.from('calls')
+          .update({ makeup_sent_at: new Date().toISOString(), makeup_sent_by: user.id })
+          .eq('id', call.id)
+        return res.status(200).json({ ok: true, to: client.notification_email })
+      }
+
+      if (body.action === 'add_makeup') {
+        const found = await loadCall(body.callId, res)
+        if (!found) return
+        const { call, client } = found
+        if (call.status !== 'missed') return res.status(400).json({ error: 'Only a missed call gets a makeup call' })
+        const when = zonedToUtc(body.when, client.call_timezone)
+        if (!when || isNaN(when.getTime())) return res.status(400).json({ error: 'Pick a date and time' })
+        if (when.getTime() < Date.now() - 24 * 3600 * 1000) return res.status(400).json({ error: 'That time is in the past' })
+        const { error } = await supabase.from('calls').insert({
+          client_id: client.id,
+          producer_id: call.producer_id || client.producer_id || null,
+          kind: call.kind === 'first' ? 'first' : 'recurring',
+          scheduled_at: when.toISOString(),
+          duration_minutes: call.duration_minutes || 60,
+          status: 'scheduled',
+          booking_source: 'portal',
+          rescheduled_from: call.id,
+          created_by: user.id,
+        })
+        if (error) return res.status(error.code === '23505' ? 409 : 500).json({ error: error.code === '23505' ? 'There is already a call at that time' : error.message })
+        return res.status(200).json({ ok: true })
       }
 
       if (body.action === 'mark_call_booked') {
