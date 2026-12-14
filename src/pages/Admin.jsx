@@ -68,6 +68,7 @@ export default function Admin() {
             action: 'preview',
             client: {
               primary_frame: editingClient.primary_frame || 'operations',
+              service_tier: editingClient.service_tier || null,
               retainer_start_date: editingClient.retainer_start_date,
               delivery_start_date: editingClient.delivery_start_date,
             },
@@ -78,7 +79,7 @@ export default function Admin() {
       } catch { setPreviewText('') }
     }, 250)
     return () => clearTimeout(handle)
-  }, [editingClient?.id, editingClient?.primary_frame, editingClient?.retainer_start_date, editingClient?.delivery_start_date])
+  }, [editingClient?.id, editingClient?.primary_frame, editingClient?.service_tier, editingClient?.retainer_start_date, editingClient?.delivery_start_date])
 
   // Reset the active-client branding to GMM whenever the Admin panel mounts,
   // so opening a client folder themes to them but returning here is neutral.
@@ -434,11 +435,21 @@ export default function Admin() {
 
   async function saveClientBranding() {
     if (!editingClient) return
+    const footage = (editingClient.footage_upload_url || '').trim()
+    if (footage && !/^https:\/\/(www\.)?dropbox\.com\//.test(footage)) {
+      showToast('Footage upload link must be a Dropbox link (https://www.dropbox.com/...)')
+      return
+    }
+    const numIn = (v, lo, hi, dflt) => {
+      if (v === '' || v === null || v === undefined) return dflt
+      const n = Math.round(Number(v))
+      return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt
+    }
     setSaving(true)
     const cleanedCadenceTargets = editingClient.cadence_targets
       ? Object.fromEntries(Object.entries(editingClient.cadence_targets).filter(([, v]) => v !== undefined && v !== null))
       : null
-    await updateClientBranding(editingClient.id, {
+    const saveResult = await updateClientBranding(editingClient.id, {
       name: editingClient.name,
       primary_color: editingClient.primary_color,
       secondary_color: editingClient.secondary_color,
@@ -461,7 +472,20 @@ export default function Admin() {
       primary_frame: editingClient.primary_frame || 'operations',
       delivery_mode: editingClient.delivery_mode === 'operational' ? 'operational' : 'publishing',
       metricool_blog_id: editingClient.metricool_blog_id ? Number(String(editingClient.metricool_blog_id).replace(/\D/g, '')) || null : null,
+      producer_id: editingClient.producer_id || null,
+      call_weekday: numIn(editingClient.call_weekday, 1, 7, null),
+      call_time: editingClient.call_time ? String(editingClient.call_time).slice(0, 5) : null,
+      call_timezone: editingClient.call_timezone || 'America/New_York',
+      billing_day: numIn(editingClient.billing_day, 1, 28, null),
+      edit_window_days: numIn(editingClient.edit_window_days, 0, 14, 3),
+      review_window_days: numIn(editingClient.review_window_days, 0, 14, 4),
+      footage_upload_url: footage || null,
     })
+    if (saveResult?.error) {
+      setSaving(false)
+      showToast('Could not save: ' + saveResult.error.message)
+      return
+    }
     setEditingClient(null)
     showToast('Branding saved!')
     setSaving(false)
@@ -803,6 +827,105 @@ export default function Admin() {
                             <option value="flagship">Flagship / Sprint</option>
                           </select>
                         </div>
+                        <div className={styles.field} style={{ gridColumn: '1 / -1' }}>
+                          <label className={styles.label}>Footage upload link</label>
+                          <input
+                            className={styles.input}
+                            placeholder="https://www.dropbox.com/request/..."
+                            value={editingClient.footage_upload_url || ''}
+                            onChange={e => setEditingClient(p => ({...p, footage_upload_url: e.target.value}))}
+                          />
+                          <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>A Dropbox file request pointing at this client's uploads folder. When set, the client sees a "Send us footage" button on their Overview. Leave blank to hide it.</div>
+                        </div>
+                        {editingClient.service_tier === 'pulse' && (
+                          <>
+                            <div className={styles.field} style={{ gridColumn: '1 / -1', marginTop: '6px' }}>
+                              <div style={{ fontSize: '12px', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--gold-light)' }}>Pulse calls</div>
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Producer</label>
+                              <select
+                                className={styles.input}
+                                value={editingClient.producer_id || ''}
+                                onChange={e => setEditingClient(p => ({...p, producer_id: e.target.value || null}))}
+                              >
+                                <option value="">Not assigned</option>
+                                {teamMembers
+                              .filter(m => (m.role === 'admin' || m.role === 'editor') && !m.client_id && m.user_id)
+                              .filter((m, i, arr) => arr.findIndex(x => x.user_id === m.user_id) === i)
+                              .map(m => (
+                                <option key={m.user_id} value={m.user_id}>{m.email || m.user_id} ({m.role})</option>
+                              ))}
+                              </select>
+                              <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>Runs this client's recorded calls.</div>
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Billing day of month</label>
+                              <input
+                                className={styles.input}
+                                type="number" min="1" max="28"
+                                value={editingClient.billing_day ?? ''}
+                                onChange={e => setEditingClient(p => ({...p, billing_day: e.target.value}))}
+                              />
+                              <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>1 to 28. The next-month-of-calls email will go out a few days before.</div>
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Standing call</label>
+                              <div style={{ display: 'flex', gap: '8px' }}>
+                                <select
+                                  className={styles.input}
+                                  value={editingClient.call_weekday ?? ''}
+                                  onChange={e => setEditingClient(p => ({...p, call_weekday: e.target.value ? Number(e.target.value) : null}))}
+                                >
+                                  <option value="">Day</option>
+                                  {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((d, i) => (
+                                    <option key={d} value={i + 1}>{d}</option>
+                                  ))}
+                                </select>
+                                <input
+                                  className={styles.input}
+                                  type="time"
+                                  value={editingClient.call_time ? String(editingClient.call_time).slice(0, 5) : ''}
+                                  onChange={e => setEditingClient(p => ({...p, call_time: e.target.value || null}))}
+                                />
+                              </div>
+                              <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>Every two weeks, with one-off reschedules.</div>
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Call time zone</label>
+                              <select
+                                className={styles.input}
+                                value={editingClient.call_timezone || 'America/New_York'}
+                                onChange={e => setEditingClient(p => ({...p, call_timezone: e.target.value}))}
+                              >
+                                {[...new Set(['America/New_York', 'America/Chicago', 'America/Denver', 'America/Phoenix', 'America/Los_Angeles', 'America/Anchorage', 'Pacific/Honolulu', 'Europe/London', editingClient.call_timezone || 'America/New_York'])].map(tz => (
+                                  <option key={tz} value={tz}>{tz.replace('_', ' ')}</option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Days to edit after a call</label>
+                              <input
+                                className={styles.input}
+                                type="number" min="0" max="14"
+                                value={editingClient.edit_window_days ?? 3}
+                                onChange={e => setEditingClient(p => ({...p, edit_window_days: e.target.value}))}
+                              />
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Days for client review</label>
+                              <input
+                                className={styles.input}
+                                type="number" min="0" max="14"
+                                value={editingClient.review_window_days ?? 4}
+                                onChange={e => setEditingClient(p => ({...p, review_window_days: e.target.value}))}
+                              />
+                              <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>
+                                First post goes out on day {(Number(editingClient.edit_window_days ?? 3) || 0) + (Number(editingClient.review_window_days ?? 4) || 0) + 1} after each call.
+                              </div>
+                            </div>
+                          </>
+                        )}
                         <div className={styles.field} style={{ gridColumn: '1 / -1' }}>
                           <label className={styles.label}>Mission Statement</label>
                           <textarea
