@@ -176,7 +176,9 @@ module.exports = async (req, res) => {
 
     const { data: inserted, error } = await supabase.from('calls').insert(row).select('id').single()
     if (error) {
-      entry.result = 'error: ' + error.message
+      entry.result = error.code === '23505'
+        ? 'clash: this client already has a call at that time'
+        : 'error: ' + error.message
       entry.client_id = client.id
       await log(entry)
       return res.status(200).json({ ok: false })
