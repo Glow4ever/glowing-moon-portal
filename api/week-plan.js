@@ -23,6 +23,9 @@
 //                             emails the client's notification address from
 //                             noreply, with replies going to the sender, and
 //                             records when it was sent.
+//   POST {action:'dismiss_calcom', id}
+//                             hides a Cal.com booking from "Cal.com bookings
+//                             to check" once it has been dealt with.
 //   POST {action:'add_makeup', callId, when:'YYYY-MM-DDTHH:mm'}
 //                             books the makeup call, `when` being wall-clock
 //                             time in the client's call time zone.
@@ -310,6 +313,14 @@ The Glowing Moon Media team`
         return res.status(200).json({ ok: true })
       }
 
+      if (body.action === 'dismiss_calcom') {
+        if (!body.id) return res.status(400).json({ error: 'id required' })
+        const { error } = await supabase.from('calcom_webhook_events')
+          .update({ dismissed_at: new Date().toISOString(), dismissed_by: user.id }).eq('id', body.id)
+        if (error) return res.status(500).json({ error: error.message })
+        return res.status(200).json({ ok: true })
+      }
+
       if (body.action === 'mark_call_booked') {
         if (!body.clientId) return res.status(400).json({ error: 'clientId required' })
         const { data: client } = await supabase
@@ -363,9 +374,35 @@ The Glowing Moon Media team`
       }
     } catch (e) { console.error('bankPrompts error:', e) }
 
+    // Cal.com bookings the portal could not use (no matching client, or a
+    // clash with a call already recorded). Last 14 days, until dismissed.
+    const calcomIssues = []
+    try {
+      const { data: ev } = await supabase
+        .from('calcom_webhook_events')
+        .select('id, received_at, result, payload')
+        .is('dismissed_at', null)
+        .gte('received_at', iso(addDays(today, -14)))
+        .or('result.like.unmatched*,result.like.clash*,result.like.error*')
+        .order('received_at', { ascending: false })
+        .limit(30)
+      for (const e of ev || []) {
+        const p = (e.payload && e.payload.payload) || {}
+        const emails = (p.attendees || []).map(a => a && a.email).filter(Boolean)
+        calcomIssues.push({
+          id: e.id,
+          start: p.startTime || null,
+          emails,
+          kind: e.result.startsWith('unmatched') ? 'unmatched' : e.result.startsWith('clash') ? 'clash' : 'error',
+          detail: e.result,
+        })
+      }
+    } catch (e) { console.error('calcomIssues error:', e) }
+
     const monday = mondayOnOrBefore(today)
     return res.status(200).json({
       postFlags: flags,
+      calcomIssues,
       bankPrompts,
       weekOf: iso(monday),
       weekOfLabel: shortDate(monday) + ' to ' + shortDate(addDays(monday, 6)),
