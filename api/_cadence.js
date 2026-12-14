@@ -260,8 +260,12 @@ function pulseWeek(client, today, opts) {
   for (const c of calls) {
     if (c.status !== 'missed' || makeupFor(c, calls)) continue
     if (new Date(c.scheduled_at) < addDays(today, -14)) continue
-    items.push({ kind: 'flag', level: 'warn', callId: c.id, action: 'send_makeup',
-      text: 'Makeup call not booked (' + dayName(callDay(c, client.call_timezone)) + ' call missed). Review and send the makeup message' })
+    const missedOn = dayName(callDay(c, client.call_timezone))
+    items.push(c.makeup_sent_at
+      ? { kind: 'flag', level: 'warn', callId: c.id, action: 'add_makeup',
+          text: 'Makeup message sent ' + shortDate(new Date(c.makeup_sent_at)) + ' (' + missedOn + ' call missed). Add the makeup call once the client picks a time' }
+      : { kind: 'flag', level: 'warn', callId: c.id, action: 'send_makeup',
+          text: 'Makeup call not booked (' + missedOn + ' call missed). Review and send the makeup message' })
   }
 
   // At risk until a call actually happens; red after two misses in a row.
