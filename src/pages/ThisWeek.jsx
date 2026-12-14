@@ -202,7 +202,9 @@ export default function ThisWeek() {
                   <div className={styles.clientInfo}>
                     <div className={styles.clientName}>{row.name}</div>
                     <div className={styles.clientSlug}>{row.chip}</div>
-                    <div className={styles.clientSlug}>{row.mine ? 'Yours' : row.ownerEmail ? `Managed by ${row.ownerEmail}` : 'Not assigned'}</div>
+                    <div className={styles.clientSlug}>{row.ownerRole === 'producer'
+                      ? (row.mine ? 'You produce' : row.ownerEmail ? `Produced by ${row.ownerEmail}` : 'No producer')
+                      : (row.mine ? 'Yours' : row.ownerEmail ? `Managed by ${row.ownerEmail}` : 'Not assigned')}</div>
                   </div>
                 </div>
                 <div style={{ marginTop: '10px' }}>
