@@ -92,7 +92,7 @@ async function buildWeek(supabase, today) {
   if (pulseIds.length) {
     const { data: calls } = await supabase
       .from('calls')
-      .select('id, client_id, producer_id, kind, scheduled_at, duration_minutes, status, recording_url, rescheduled_from')
+      .select('id, client_id, producer_id, kind, scheduled_at, duration_minutes, status, recording_url, rescheduled_from, makeup_sent_at')
       .in('client_id', pulseIds)
       .gte('scheduled_at', iso(addDays(today, -35)))
       .lte('scheduled_at', iso(addDays(today, 42)))
