@@ -8,7 +8,8 @@
 //   still hasn't been sent. No follow-up at all if everything's sent.
 //
 // Each email goes to the client's owner (clients.account_manager_id) with
-// every admin copied. A client with no owner goes to the admin alone.
+// every admin copied, or for a Pulse client to its producer. A client with
+// no owner goes to the admin alone.
 //
 // Clients with no Delivery week 1 yet are listed on Monday as onboarding so
 // the delivery clock is never forgotten. They get no other reminders.
@@ -27,7 +28,7 @@ const { createClient } = require('@supabase/supabase-js')
 const { Resend } = require('resend')
 const { addDays, todayUTC, shortDate } = require('./_cadence')
 const { buildWeek } = require('./_weekitems')
-const { loadTeam, routingFor } = require('./_team')
+const { loadTeam, routingFor, responsibleId } = require('./_team')
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 const resend = new Resend(process.env.RESEND_API_KEY)
@@ -40,7 +41,7 @@ function fmt(d) {
 function groupByOwner(week, team) {
   const groups = new Map()
   function groupFor(client) {
-    const routing = routingFor(team, client.account_manager_id)
+    const routing = routingFor(team, responsibleId(client))
     const key = routing.to.join(',')
     if (!groups.has(key)) groups.set(key, { routing, rows: [], onboarding: [] })
     return groups.get(key)
