@@ -67,6 +67,17 @@ export default function ThisWeek() {
     }
   }
 
+  async function openNotice(row, item) {
+    setDialog({ type: 'notice', row, item, loading: true })
+    try {
+      const d = await callAction({ action: 'calls_notice_draft', clientId: row.clientId, renewsOn: item.renewsOn })
+      setDialog({ type: 'notice', row, item, to: d.to, subject: d.subject, body: d.body, callCount: d.callCount })
+    } catch (err) {
+      setDialog(null)
+      flash(err.message)
+    }
+  }
+
   async function submitDialog(status) {
     if (!dialog) return
     setBusy(true)
@@ -78,6 +89,10 @@ export default function ThisWeek() {
         if (!window.confirm(`Send this message to ${dialog.to}?`)) { setBusy(false); return }
         await callAction({ action: 'send_makeup', callId: dialog.item.callId, subject: dialog.subject, body: dialog.body })
         flash(`Makeup message sent to ${dialog.row.name}`)
+      } else if (dialog.type === 'notice') {
+        if (!window.confirm(`Send this message to ${dialog.to}?`)) { setBusy(false); return }
+        await callAction({ action: 'send_calls_notice', clientId: dialog.row.clientId, renewsOn: dialog.item.renewsOn, subject: dialog.subject, body: dialog.body })
+        flash(`Monthly calls email sent to ${dialog.row.name}`)
       } else if (dialog.type === 'add') {
         await callAction({ action: 'add_makeup', callId: dialog.item.callId, when: dialog.when })
         flash(`${dialog.row.name}: makeup call added`)
@@ -202,7 +217,9 @@ export default function ThisWeek() {
                   <div className={styles.clientInfo}>
                     <div className={styles.clientName}>{row.name}</div>
                     <div className={styles.clientSlug}>{row.chip}</div>
-                    <div className={styles.clientSlug}>{row.mine ? 'Yours' : row.ownerEmail ? `Managed by ${row.ownerEmail}` : 'Not assigned'}</div>
+                    <div className={styles.clientSlug}>{row.ownerRole === 'producer'
+                      ? (row.mine ? 'You produce' : row.ownerEmail ? `Produced by ${row.ownerEmail}` : 'No producer')
+                      : (row.mine ? 'Yours' : row.ownerEmail ? `Managed by ${row.ownerEmail}` : 'Not assigned')}</div>
                   </div>
                 </div>
                 <div style={{ marginTop: '10px' }}>
@@ -240,6 +257,11 @@ export default function ThisWeek() {
                             Add makeup call
                           </button>
                         </>
+                      )}
+                      {item.action === 'send_calls_notice' && (
+                        <button className="btn btn-gold" style={smallBtn} onClick={() => openNotice(row, item)}>
+                          Write monthly calls email
+                        </button>
                       )}
                       {item.action === 'add_makeup' && (
                         <button className="btn btn-gold" style={smallBtn} onClick={() => setDialog({ type: 'add', row, item, when: '' })}>
@@ -279,7 +301,7 @@ export default function ThisWeek() {
 
       {dialog && (
         <div onClick={() => !busy && setDialog(null)} style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999, padding: '20px' }}>
-          <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', borderRadius: '12px', padding: '24px', width: '100%', maxWidth: dialog.type === 'makeup' ? '620px' : '440px' }}>
+          <div onClick={e => e.stopPropagation()} style={{ background: 'var(--surface2)', border: '1px solid var(--border2)', borderRadius: '12px', padding: '24px', width: '100%', maxWidth: (dialog.type === 'makeup' || dialog.type === 'notice') ? '620px' : '440px' }}>
             {dialog.type === 'mark' && (
               <>
                 <div style={{ fontSize: '17px', color: 'var(--text1)', marginBottom: '6px' }}>{dialog.row.name}: did the call happen?</div>
@@ -293,10 +315,13 @@ export default function ThisWeek() {
                 </div>
               </>
             )}
-            {dialog.type === 'makeup' && (
+            {(dialog.type === 'makeup' || dialog.type === 'notice') && (
               dialog.loading ? <div style={{ color: 'var(--text3)', fontSize: '13px' }}>Writing the draft...</div> : (
                 <>
-                  <div style={{ fontSize: '17px', color: 'var(--text1)', marginBottom: '6px' }}>Makeup message for {dialog.row.name}</div>
+                  <div style={{ fontSize: '17px', color: 'var(--text1)', marginBottom: '6px' }}>{dialog.type === 'notice' ? 'Monthly calls email' : 'Makeup message'} for {dialog.row.name}</div>
+                  {dialog.type === 'notice' && dialog.callCount === 0 && (
+                    <div style={{ fontSize: '12.5px', color: 'var(--coral)', marginBottom: '8px' }}>No calls are booked for this month yet. Book the series in Cal.com first, then reopen this.</div>
+                  )}
                   <div style={{ fontSize: '12.5px', color: 'var(--text3)', marginBottom: '16px' }}>
                     {dialog.to ? <>Goes to {dialog.to} from noreply@glowingmoonmedia.com. Replies come to you, and you are copied.</> : <span style={{ color: 'var(--coral)' }}>This client has no notification email on file. Add one in Admin first.</span>}
                   </div>
