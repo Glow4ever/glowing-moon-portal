@@ -166,6 +166,15 @@ const COVER_WARN_WEEKS = 2          // flag when cover drops below this
 const UNMARKED_GRACE_HOURS = 3      // after a call ends, before asking if it happened
 const LIVE_STATUSES = ['scheduled', 'done', 'missed']
 const MIN_CALLS_AHEAD = 2            // flag when fewer regular calls are booked ahead
+const CALLS_NOTICE_DAYS = 5         // monthly calls email: prompt this many days before renewal
+
+// The next renewal date on or after `today` for a billing day of the month.
+function nextRenewal(today, billingDay) {
+  if (!billingDay) return null
+  const y = today.getUTCFullYear(), m = today.getUTCMonth()
+  const thisMonth = new Date(Date.UTC(y, m, billingDay))
+  return thisMonth >= today ? thisMonth : new Date(Date.UTC(y, m + 1, billingDay))
+}
 
 // The calendar day a call falls on in the client's own time zone.
 function callDay(call, tz) {
@@ -279,6 +288,17 @@ function pulseWeek(client, today, opts) {
     items.push(risk === 'two_missed'
       ? { kind: 'flag', level: 'alert', text: 'Two calls missed in a row' + (coverWeeks !== null ? ' · ' + coverText(coverWeeks) + ' left' : '') + '. Decide next steps with the client' }
       : { kind: 'flag', level: 'warn', text: 'At risk: last call missed. Reach out personally before the next call' })
+  }
+
+  // Monthly calls email: from 5 days before the plan renews until it does,
+  // unless already sent for that renewal.
+  const renewsOn = nextRenewal(today, client.billing_day)
+  if (renewsOn && today >= addDays(renewsOn, -CALLS_NOTICE_DAYS)) {
+    const sent = (opts.noticesSent || []).some(n => n.kind === 'calls_month' && n.period_start === iso(renewsOn))
+    if (!sent) {
+      items.push({ kind: 'flag', action: 'send_calls_notice', renewsOn: iso(renewsOn),
+        text: 'Monthly calls email due (plan renews ' + dayName(renewsOn) + '). Review and send' })
+    }
   }
 
   // The standing series is running out: fewer than 2 regular calls booked
@@ -395,5 +415,5 @@ module.exports = {
   DAY, parseDate, iso, addDays, todayUTC, mondayOnOrBefore,
   cadenceFor, quarterFor, anchorFor, quarterAnchorFor, templateFor,
   quarterlyCallDue, recapFor, weekPlan, shortDate,
-  callDay, chainFor, PULSE_POSTS_PER_WEEK, COVER_WARN_WEEKS,
+  callDay, chainFor, nextRenewal, PULSE_POSTS_PER_WEEK, COVER_WARN_WEEKS,
 }
