@@ -7,6 +7,12 @@
 //   BOOKING_RESCHEDULED  marks the old booking 'rescheduled', adds the new one
 //   BOOKING_CANCELLED    marks the booking 'cancelled'
 //
+// Makeup calls: a booking from the "Pulse makeup" event type (slug
+// pulse-makeup) is linked to the client's most recent missed call that has
+// no makeup yet (missed in the last 21 days), through rescheduled_from. The
+// Pulse clock then treats it as a makeup: no extra delivery, footage refills
+// the bank, and the makeup flags clear.
+//
 // Security: every message must carry a valid x-cal-signature-256 header, an
 // HMAC-SHA256 of the raw body made with CALCOM_WEBHOOK_SECRET (set the same
 // secret in Cal.com and in Vercel). Anything else is rejected and nothing is
@@ -175,6 +181,29 @@ module.exports = async (req, res) => {
     // Keep makeup links: a makeup call that gets moved is still a makeup.
     if (old && old.rescheduled_from) row.rescheduled_from = old.rescheduled_from
 
+    // A new booking from the makeup event type: link it to the missed call.
+    let makeupNote = ''
+    const isMakeup = /makeup/i.test(String(p.type || '')) || /makeup/i.test(String(p.eventTitle || p.title || ''))
+    if (!old && isMakeup) {
+      const since = new Date(Date.now() - 21 * 24 * 3600 * 1000).toISOString()
+      const { data: missed } = await supabase.from('calls').select('id, kind')
+        .eq('client_id', client.id).eq('status', 'missed').gte('scheduled_at', since)
+        .order('scheduled_at', { ascending: false })
+      let target = null
+      for (const m of missed || []) {
+        const { count } = await supabase.from('calls').select('id', { count: 'exact', head: true })
+          .eq('rescheduled_from', m.id).in('status', ['scheduled', 'done'])
+        if (!count) { target = m; break }
+      }
+      if (target) {
+        row.rescheduled_from = target.id
+        row.kind = target.kind === 'first' ? 'first' : 'recurring'
+        makeupNote = ' (makeup)'
+      } else {
+        makeupNote = ' (makeup, but no missed call to link it to)'
+      }
+    }
+
     const { data: inserted, error } = await supabase.from('calls').insert(row).select('id').single()
     if (error) {
       entry.result = error.code === '23505'
@@ -191,7 +220,7 @@ module.exports = async (req, res) => {
       await supabase.from('clients').update({ producer_id: producerId }).eq('id', client.id)
     }
 
-    entry.result = old ? 'rescheduled' : 'created'
+    entry.result = (old ? 'rescheduled' : 'created') + makeupNote
     entry.client_id = client.id
     entry.call_id = inserted.id
     await log(entry)
