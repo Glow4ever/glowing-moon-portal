@@ -165,6 +165,16 @@ const PULSE_POSTS_PER_WEEK = 4      // the posting floor; cover is measured in i
 const COVER_WARN_WEEKS = 2          // flag when cover drops below this
 const UNMARKED_GRACE_HOURS = 3      // after a call ends, before asking if it happened
 const LIVE_STATUSES = ['scheduled', 'done', 'missed']
+const MIN_CALLS_AHEAD = 2            // flag when fewer regular calls are booked ahead
+const CALLS_NOTICE_DAYS = 5         // monthly calls email: prompt this many days before renewal
+
+// The next renewal date on or after `today` for a billing day of the month.
+function nextRenewal(today, billingDay) {
+  if (!billingDay) return null
+  const y = today.getUTCFullYear(), m = today.getUTCMonth()
+  const thisMonth = new Date(Date.UTC(y, m, billingDay))
+  return thisMonth >= today ? thisMonth : new Date(Date.UTC(y, m + 1, billingDay))
+}
 
 // The calendar day a call falls on in the client's own time zone.
 function callDay(call, tz) {
@@ -280,6 +290,25 @@ function pulseWeek(client, today, opts) {
       : { kind: 'flag', level: 'warn', text: 'At risk: last call missed. Reach out personally before the next call' })
   }
 
+  // Monthly calls email: from 5 days before the plan renews until it does,
+  // unless already sent for that renewal.
+  const renewsOn = nextRenewal(today, client.billing_day)
+  if (renewsOn && today >= addDays(renewsOn, -CALLS_NOTICE_DAYS)) {
+    const sent = (opts.noticesSent || []).some(n => n.kind === 'calls_month' && n.period_start === iso(renewsOn))
+    if (!sent) {
+      items.push({ kind: 'flag', action: 'send_calls_notice', renewsOn: iso(renewsOn),
+        text: 'Monthly calls email due (plan renews ' + dayName(renewsOn) + '). Review and send' })
+    }
+  }
+
+  // The standing series is running out: fewer than 2 regular calls booked
+  // in the next six weeks (calls are loaded that far ahead).
+  const ahead = calls.filter(c => c.status === 'scheduled' && !c.rescheduled_from && new Date(c.scheduled_at) > now).length
+  if (ahead < MIN_CALLS_AHEAD) {
+    items.push({ kind: 'flag', level: 'warn',
+      text: (ahead === 0 ? 'No calls booked' : 'Only 1 call booked') + ' in the next 6 weeks. Book the next series in Cal.com' })
+  }
+
   if (coverWeeks !== null && coverWeeks < COVER_WARN_WEEKS) {
     items.push({ kind: 'flag', level: 'alert', text: 'Cover low: ' + coverWeeks + ' wk' + (coverWeeks === 1 ? '' : 's') + ' of posts left in the bank' })
   }
@@ -386,5 +415,5 @@ module.exports = {
   DAY, parseDate, iso, addDays, todayUTC, mondayOnOrBefore,
   cadenceFor, quarterFor, anchorFor, quarterAnchorFor, templateFor,
   quarterlyCallDue, recapFor, weekPlan, shortDate,
-  callDay, chainFor, PULSE_POSTS_PER_WEEK, COVER_WARN_WEEKS,
+  callDay, chainFor, nextRenewal, PULSE_POSTS_PER_WEEK, COVER_WARN_WEEKS,
 }
