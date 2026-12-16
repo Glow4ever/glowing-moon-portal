@@ -82,7 +82,7 @@ async function coverWeeksFor(supabase, client, tokenRef) {
 async function buildWeek(supabase, today) {
   const { data: clients, error } = await supabase
     .from('clients')
-    .select('id, name, slug, active, primary_frame, service_tier, retainer_start_date, delivery_start_date, quarterly_call_booked_at, account_manager_id, producer_id, call_timezone, edit_window_days, review_window_days, schedule_bank_folder_path')
+    .select('id, name, slug, active, primary_frame, service_tier, retainer_start_date, delivery_start_date, quarterly_call_booked_at, account_manager_id, producer_id, call_timezone, edit_window_days, review_window_days, billing_day, schedule_bank_folder_path')
     .order('name')
   if (error) throw new Error(error.message)
 
@@ -98,6 +98,15 @@ async function buildWeek(supabase, today) {
       .lte('scheduled_at', iso(addDays(today, 42)))
     for (const c of calls || []) (callsByClient[c.client_id] = callsByClient[c.client_id] || []).push(c)
   }
+  const noticesByClient = {}
+  if (pulseIds.length) {
+    const { data: notices } = await supabase
+      .from('client_notices')
+      .select('client_id, kind, period_start')
+      .in('client_id', pulseIds)
+      .gte('period_start', iso(addDays(today, -40)))
+    for (const n of notices || []) (noticesByClient[n.client_id] = noticesByClient[n.client_id] || []).push(n)
+  }
 
   const tokenRef = {}
   const rows = []
@@ -108,6 +117,7 @@ async function buildWeek(supabase, today) {
     const opts = {}
     if (isPulse && client.delivery_start_date) {
       opts.calls = callsByClient[client.id] || []
+      opts.noticesSent = noticesByClient[client.id] || []
       opts.coverWeeks = await coverWeeksFor(supabase, client, tokenRef)
     }
     const plan = weekPlan(client, today, opts)
@@ -140,7 +150,7 @@ async function buildWeek(supabase, today) {
         const isOps = plan.template === 'operational'
         items.push({ kind: 'report', text: isOps ? 'Monthly recap goes out (write your summary first)' : 'Monthly report goes out (draft arrives by email)' })
       } else if (it.kind === 'pulse' || it.kind === 'flag') {
-        items.push({ kind: it.kind, level: it.level, action: it.action, callId: it.callId, text: it.text })
+        items.push({ kind: it.kind, level: it.level, action: it.action, callId: it.callId, renewsOn: it.renewsOn, text: it.text })
       } else {
         items.push({ kind: 'call', text: it.text })
       }
