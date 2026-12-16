@@ -2,7 +2,9 @@
 //
 // Who is on the team, and who an email about a client should go to.
 // Every client has one owner (clients.account_manager_id). Emails go to the
-// owner with every admin copied. A client with no owner, or an owner who is
+// owner with every admin copied. Pulse clients go to their producer instead
+// (clients.producer_id), when one is set: the producer runs the calls, so
+// the call flags and makeup prompts are theirs. A client with no owner, or an owner who is
 // no longer on the team, goes to the admin alone.
 //
 // Team members are the user_roles rows with no client_id (admin and editor).
@@ -39,4 +41,10 @@ function routingFor(team, ownerId) {
   return { to: [owner.email], cc: admins.filter(e => e !== owner.email), ownerId: owner.user_id, ownerEmail: owner.email, isOwnerEditor: true }
 }
 
-module.exports = { loadTeam, routingFor, FALLBACK }
+// The team member responsible for a client's weekly items.
+function responsibleId(client) {
+  if (client && client.service_tier === 'pulse' && client.producer_id) return client.producer_id
+  return client ? client.account_manager_id : null
+}
+
+module.exports = { loadTeam, routingFor, responsibleId, FALLBACK }
