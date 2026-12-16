@@ -23,6 +23,11 @@
 //                             emails the client's notification address from
 //                             noreply, with replies going to the sender, and
 //                             records when it was sent.
+//   POST {action:'calls_notice_draft', clientId, renewsOn}
+//   POST {action:'send_calls_notice', clientId, renewsOn, subject, body}
+//                             the monthly "your calls for the month ahead"
+//                             email for a Pulse client, drafted from their
+//                             booked calls, reviewed and sent by the team.
 //   POST {action:'dismiss_calcom', id}
 //                             hides a Cal.com booking from "Cal.com bookings
 //                             to check" once it has been dealt with.
@@ -42,6 +47,29 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SER
 const resend = new Resend(process.env.RESEND_API_KEY)
 
 // ---------- Pulse call helpers ----------
+
+// Public Cal.com page for booking a makeup call (one-off "Pulse makeup"
+// event type). Bookings made there come back through calcom-webhook.js and
+// are linked to the missed call automatically.
+const MAKEUP_BOOKING_URL = process.env.CALCOM_MAKEUP_URL || 'https://cal.com/team/glowing-moon-media/pulse-makeup'
+
+// "ev@glowingmoonmedia.com" -> "Ev"
+function nameFromEmail(email) {
+  const local = String(email || '').split('@')[0].split(/[._-]/)[0]
+  return local ? local.charAt(0).toUpperCase() + local.slice(1) : ''
+}
+
+// "Tuesday, January 5, 2:00 PM EST" in the client's time zone.
+function callWhen(scheduledAt, tz) {
+  return new Date(scheduledAt).toLocaleString('en-US', {
+    weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    timeZone: tz || 'America/New_York', timeZoneName: 'short',
+  })
+}
+
+function addMonthsUtc(d, n) {
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + n, d.getUTCDate()))
+}
 
 function dayLong(d) {
   return d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', timeZone: 'UTC' })
@@ -66,7 +94,7 @@ function escapeHtml(t) {
   return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-function makeupEmailHtml(body) {
+function clientEmailHtml(body) {
   const paras = String(body).split(/\n{2,}/).map(p =>
     `<p style="margin:0 0 16px;font-size:15px;color:#cccccc;line-height:1.6;">${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('')
   return `<!DOCTYPE html><html><body style="margin:0;padding:0;background:#0a0a0b;font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;">
@@ -188,6 +216,7 @@ function serialize(client, plan, items, owner, draftReady, mine) {
       level: i.level || undefined,
       action: i.action || undefined,
       callId: i.callId || undefined,
+      renewsOn: i.renewsOn || undefined,
       draftReady: i.kind === 'report' ? draftReady : undefined,
     })),
   }
@@ -258,7 +287,9 @@ module.exports = async function handler(req, res) {
 
 We missed you on our call ${dayLong(missed)}. No problem, these things happen. Let's get a makeup call on the calendar${nextLine}, so your content keeps flowing on schedule.
 
-Just reply to this email with a couple of times that work for you, and we'll lock one in.
+${MAKEUP_BOOKING_URL
+  ? `Pick a time that works for you here: ${MAKEUP_BOOKING_URL}\n\nIf none of those times work, just reply to this email and we'll find one together.`
+  : `Just reply to this email with a couple of times that work for you, and we'll lock one in.`}
 
 In the meantime, your posts keep going out on time from the content we already have.
 
@@ -279,7 +310,7 @@ The Glowing Moon Media team`
           from: 'Glowing Moon Media <noreply@glowingmoonmedia.com>',
           to: [client.notification_email],
           subject,
-          html: makeupEmailHtml(text),
+          html: clientEmailHtml(text),
           text,
         }
         if (user.email) { payload.replyTo = user.email; payload.cc = [user.email] }
@@ -312,6 +343,67 @@ The Glowing Moon Media team`
         })
         if (error) return res.status(error.code === '23505' ? 409 : 500).json({ error: error.code === '23505' ? 'There is already a call at that time' : error.message })
         return res.status(200).json({ ok: true })
+      }
+
+      if (body.action === 'calls_notice_draft' || body.action === 'send_calls_notice') {
+        if (!body.clientId || !/^\d{4}-\d{2}-\d{2}$/.test(body.renewsOn || '')) return res.status(400).json({ error: 'clientId and renewsOn required' })
+        const { data: client } = await supabase
+          .from('clients').select('id, name, notification_email, call_timezone, producer_id, service_tier')
+          .eq('id', body.clientId).maybeSingle()
+        if (!client) return res.status(404).json({ error: 'Client not found' })
+
+        if (body.action === 'send_calls_notice') {
+          if (!client.notification_email) return res.status(400).json({ error: `${client.name} has no notification email on file` })
+          const subject = String(body.subject || '').trim().slice(0, 200)
+          const text = String(body.body || '').trim().slice(0, 5000)
+          if (!subject || !text) return res.status(400).json({ error: 'Subject and message are required' })
+          const { data: already } = await supabase.from('client_notices').select('id')
+            .eq('client_id', client.id).eq('kind', 'calls_month').eq('period_start', body.renewsOn).maybeSingle()
+          if (already) return res.status(409).json({ error: 'This month\'s calls email was already sent' })
+          const payload = {
+            from: 'Glowing Moon Media <noreply@glowingmoonmedia.com>',
+            to: [client.notification_email],
+            subject,
+            html: clientEmailHtml(text),
+            text,
+          }
+          if (user.email) { payload.replyTo = user.email; payload.cc = [user.email] }
+          const sent = await resend.emails.send(payload)
+          if (sent && sent.error) return res.status(502).json({ error: 'Email could not be sent' })
+          await supabase.from('client_notices').insert({ client_id: client.id, kind: 'calls_month', period_start: body.renewsOn, sent_by: user.id })
+          return res.status(200).json({ ok: true, to: client.notification_email })
+        }
+
+        const renews = new Date(body.renewsOn + 'T00:00:00Z')
+        const until = addMonthsUtc(renews, 1)
+        const { data: calls } = await supabase
+          .from('calls').select('scheduled_at, producer_id')
+          .eq('client_id', client.id).eq('status', 'scheduled')
+          .gte('scheduled_at', renews.toISOString()).lt('scheduled_at', until.toISOString())
+          .order('scheduled_at')
+        const { data: roles } = await supabase.from('user_roles').select('user_id, email').is('client_id', null)
+        const producerId = (calls && calls[0] && calls[0].producer_id) || client.producer_id
+        const producer = nameFromEmail(((roles || []).find(r => r.user_id === producerId) || {}).email)
+        const month = renews.toLocaleDateString('en-US', { month: 'long', timeZone: 'UTC' })
+        const renewsLabel = renews.toLocaleDateString('en-US', { month: 'long', day: 'numeric', timeZone: 'UTC' })
+        const list = (calls || []).map(c => '- ' + callWhen(c.scheduled_at, client.call_timezone)).join('\n')
+        const subject = `Your Pulse calls for ${month}`
+        const text =
+`Hi ${client.name},
+
+${list
+  ? `Here are your recording calls for the month ahead:\n\n${list}`
+  : `We don't have your calls for the month ahead on the calendar yet. We'll send your times shortly.`}
+
+${producer ? `Your producer is ${producer}. ` : ''}Each call runs about an hour, and the content from it starts going out about a week later.
+
+Your plan renews on ${renewsLabel}.
+
+Need to move a call? Use the reschedule link in your calendar invite, or just reply to this email and we'll sort it out.
+
+See you soon,
+The Glowing Moon Media team`
+        return res.status(200).json({ to: client.notification_email || null, subject, body: text, callCount: (calls || []).length })
       }
 
       if (body.action === 'dismiss_calcom') {
