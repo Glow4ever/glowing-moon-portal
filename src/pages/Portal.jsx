@@ -40,8 +40,9 @@ function MetricsRoute({ children }) {
   return children
 }
 
-// New Pulse clients land on the welcome wizard until their questionnaire is
-// submitted. Only client logins are redirected; the team sees the portal.
+// New Pulse clients land on the welcome wizard until they finish it
+// (questionnaire, first call, platforms). Only client logins are redirected;
+// the team sees the portal.
 // Returns 'checking' while it finds out, then true or false.
 function useOnboardingRedirect() {
   const { client, role, loading } = useClient()
@@ -53,7 +54,7 @@ function useOnboardingRedirect() {
     let alive = true
     if (!key) return
     apiFetch('/api/onboarding').then(r => r.json()).then(d => {
-      if (alive) setState({ key, needs: !d.error && !d.submittedAt })
+      if (alive) setState({ key, needs: !d.error && !d.wizardDoneAt })
     }).catch(() => { if (alive) setState({ key, needs: false }) })
     return () => { alive = false }
   }, [key])
