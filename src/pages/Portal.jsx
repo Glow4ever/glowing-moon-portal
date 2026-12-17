@@ -42,29 +42,32 @@ function MetricsRoute({ children }) {
 
 // New Pulse clients land on the welcome wizard until their questionnaire is
 // submitted. Only client logins are redirected; the team sees the portal.
+// Returns 'checking' while it finds out, then true or false.
 function useOnboardingRedirect() {
   const { client, role, loading } = useClient()
-  const [needsIntake, setNeedsIntake] = useState(false)
+  const [state, setState] = useState({ key: null, needs: false })
   const isNewPulse = !loading && ['member', 'viewer'].includes(role) &&
     client?.service_tier === 'pulse' && !client?.delivery_start_date
+  const key = isNewPulse ? client?.id : null
   useEffect(() => {
     let alive = true
-    if (!isNewPulse) { setNeedsIntake(false); return }
+    if (!key) return
     apiFetch('/api/onboarding').then(r => r.json()).then(d => {
-      if (alive) setNeedsIntake(!d.error && !d.submittedAt)
-    }).catch(() => {})
+      if (alive) setState({ key, needs: !d.error && !d.submittedAt })
+    }).catch(() => { if (alive) setState({ key, needs: false }) })
     return () => { alive = false }
-  }, [isNewPulse, client?.id])
-  return needsIntake
+  }, [key])
+  if (!key) return false
+  return state.key === key ? state.needs : 'checking'
 }
 
 export default function Portal() {
   const { loading, client } = useClient()
   const location = useLocation()
   const needsIntake = useOnboardingRedirect()
-  if (!loading && needsIntake && location.pathname !== '/welcome') return <Navigate to="/welcome" replace />
-  if (!loading && location.pathname === '/welcome') return <Welcome />
-  if (loading) return (
+  if (!loading && needsIntake === true && location.pathname !== '/welcome') return <Navigate to="/welcome" replace />
+  if (!loading && needsIntake !== 'checking' && location.pathname === '/welcome') return <Welcome />
+  if (loading || needsIntake === 'checking') return (
     <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100vh', background:'#080807' }}>
       <div style={{ textAlign:'center' }}>
         <div style={{ fontFamily:'Cormorant Garamond, serif', fontSize:'22px', color:'#f0ede6', marginBottom:'8px' }}>Glowing Moon Media</div>
