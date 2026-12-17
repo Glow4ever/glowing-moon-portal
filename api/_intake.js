@@ -78,4 +78,8 @@ const PLATFORM_LIMIT = { pulse: 2 }
 
 const MAX_ANSWER = 2000
 
-module.exports = { QUESTIONS, PLATFORMS, PLATFORM_LIMIT, MAX_ANSWER }
+// Public Cal.com page for the recurring Pulse call. The wizard opens it with
+// the client's email filled in, so the booking matches them.
+const PULSE_BOOKING_URL = 'https://cal.com/team/glowing-moon-media/pulse'
+
+module.exports = { QUESTIONS, PLATFORMS, PLATFORM_LIMIT, MAX_ANSWER, PULSE_BOOKING_URL }
