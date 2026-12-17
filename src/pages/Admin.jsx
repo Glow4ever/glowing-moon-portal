@@ -51,6 +51,19 @@ export default function Admin() {
     return Array.from(bytes, b => chars[b % chars.length]).join('')
   }
 
+  // Pulse onboarding: the client's questionnaire answers, read-only.
+  const [intake, setIntake] = useState(null)
+  const [showIntake, setShowIntake] = useState(false)
+  useEffect(() => {
+    setIntake(null)
+    setShowIntake(false)
+    if (!editingClient?.id || editingClient.service_tier !== 'pulse') return
+    let alive = true
+    apiFetch('/api/onboarding?clientId=' + encodeURIComponent(editingClient.id))
+      .then(r => r.json()).then(d => { if (alive && !d.error) setIntake(d) }).catch(() => {})
+    return () => { alive = false }
+  }, [editingClient?.id, editingClient?.service_tier])
+
   useEffect(() => {
     loadTeam(); loadActivityFeed(); loadCyclesByClient(); loadWeekPlan()
     // Reports moved to its own page. Old email links still land here.
@@ -440,6 +453,11 @@ export default function Admin() {
       showToast('Footage upload link must be a Dropbox link (https://www.dropbox.com/...)')
       return
     }
+    const mcLink = (editingClient.metricool_connect_url || '').trim()
+    if (mcLink && !/^https:\/\//.test(mcLink)) {
+      showToast('Metricool connect link must start with https://')
+      return
+    }
     const numIn = (v, lo, hi, dflt) => {
       if (v === '' || v === null || v === undefined) return dflt
       const n = Math.round(Number(v))
@@ -480,6 +498,8 @@ export default function Admin() {
       edit_window_days: numIn(editingClient.edit_window_days, 0, 14, 3),
       review_window_days: numIn(editingClient.review_window_days, 0, 14, 4),
       footage_upload_url: footage || null,
+      metricool_connect_url: (editingClient.metricool_connect_url || '').trim() || null,
+      paid_at: editingClient.paid_at || null,
     })
     if (saveResult?.error) {
       setSaving(false)
@@ -923,6 +943,58 @@ export default function Admin() {
                               <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>
                                 First post goes out on day {(Number(editingClient.edit_window_days ?? 3) || 0) + (Number(editingClient.review_window_days ?? 4) || 0) + 1} after each call.
                               </div>
+                            </div>
+                            <div className={styles.field} style={{ gridColumn: '1 / -1', marginTop: '6px' }}>
+                              <div style={{ fontSize: '12px', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--gold-light)' }}>Onboarding</div>
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>First payment received</label>
+                              <input
+                                className={styles.input}
+                                type="date"
+                                value={editingClient.paid_at || ''}
+                                onChange={e => setEditingClient(p => ({...p, paid_at: e.target.value || null}))}
+                              />
+                            </div>
+                            <div className={styles.field}>
+                              <label className={styles.label}>Metricool connect link</label>
+                              <input
+                                className={styles.input}
+                                placeholder="https://..."
+                                value={editingClient.metricool_connect_url || ''}
+                                onChange={e => setEditingClient(p => ({...p, metricool_connect_url: e.target.value}))}
+                              />
+                              <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '4px' }}>The link the client uses to connect their accounts. Shown in their welcome wizard.</div>
+                            </div>
+                            <div className={styles.field} style={{ gridColumn: '1 / -1' }}>
+                              <label className={styles.label}>Questionnaire</label>
+                              {!intake ? (
+                                <div style={{ fontSize: '12.5px', color: 'var(--text3)' }}>Loading...</div>
+                              ) : intake.submittedAt ? (
+                                <div style={{ fontSize: '12.5px', color: 'var(--text2)' }}>
+                                  Submitted {new Date(intake.submittedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.{' '}
+                                  <button type="button" className={styles.editBtn} onClick={() => setShowIntake(v => !v)}>{showIntake ? 'Hide answers' : 'View answers'}</button>
+                                </div>
+                              ) : (
+                                <div style={{ fontSize: '12.5px', color: 'var(--text3)' }}>
+                                  {Object.values(intake.answers || {}).some(Boolean)
+                                    ? `In progress: ${intake.questions.filter(q => (intake.answers || {})[q.key]).length} of ${intake.questions.length} answered.`
+                                    : 'Not started. The client sees it on their first login.'}
+                                  {' '}{Object.values(intake.answers || {}).some(Boolean) && (
+                                    <button type="button" className={styles.editBtn} onClick={() => setShowIntake(v => !v)}>{showIntake ? 'Hide answers' : 'View answers so far'}</button>
+                                  )}
+                                </div>
+                              )}
+                              {showIntake && intake && (
+                                <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                                  {intake.questions.map((q, i) => (
+                                    <div key={q.key} style={{ background: 'var(--surface2)', border: '1px solid var(--border)', borderRadius: '8px', padding: '10px 12px' }}>
+                                      <div style={{ fontSize: '11.5px', color: 'var(--text3)', marginBottom: '4px' }}>{i + 1}. {q.label}</div>
+                                      <div style={{ fontSize: '13px', color: 'var(--text1)', whiteSpace: 'pre-wrap' }}>{(intake.answers || {})[q.key] || '(no answer)'}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </>
                         )}
