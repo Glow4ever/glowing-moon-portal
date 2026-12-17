@@ -448,6 +448,51 @@ The Glowing Moon Media team`
       rows.push(serialize(o.client, o.plan, [], ownerOf(o.client), false, isMine(o.client)))
     }
 
+    // New Pulse clients still onboarding: a checklist and red flags per
+    // client, built from the welcome wizard's progress. This Week only.
+    const pulseOnboarding = []
+    try {
+      const ids = week.onboarding
+        .filter(o => o.client.service_tier === 'pulse' && o.plan.status === 'onboarding')
+        .map(o => o.client.id)
+      if (ids.length) {
+        const [{ data: cl }, { data: intakes }, { data: calls }] = await Promise.all([
+          supabase.from('clients').select('id, name, created_at, paid_at, metricool_connect_url, service_tier').in('id', ids),
+          supabase.from('client_intake').select('*').in('client_id', ids),
+          supabase.from('calls').select('client_id, status, scheduled_at').in('client_id', ids).in('status', ['scheduled', 'done']),
+        ])
+        const { PLATFORMS, PLATFORM_LIMIT } = require('./_intake')
+        const label = k => (PLATFORMS.find(p => p.key === k) || {}).label || k
+        const hoursSince = t => t ? (Date.now() - new Date(t).getTime()) / 3600000 : 0
+        for (const c of cl || []) {
+          const row = (intakes || []).find(x => x.client_id === c.id) || null
+          const cc = (calls || []).filter(x => x.client_id === c.id)
+          const limit = PLATFORM_LIMIT[c.service_tier] || 2
+          const picked = (row && row.platforms) || []
+          const done = (row && row.platforms_done) || []
+          const answered = row ? Object.values(row.answers || {}).filter(v => String(v || '').trim()).length : 0
+          const steps = [
+            { label: 'Payment received', done: !!c.paid_at },
+            { label: row && row.submitted_at ? 'Questionnaire submitted' : `Questionnaire (${answered} answered)`, done: !!(row && row.submitted_at) },
+            { label: row && row.booking_skipped_at && !cc.length ? 'Calls booked (client chose to book later)' : 'Calls booked', done: cc.length > 0 },
+            { label: 'First call done', done: cc.some(x => x.status === 'done') },
+            { label: picked.length === limit ? `Platforms connected (${done.length} of ${limit}: ${picked.map(label).join(', ')})` : `Platforms chosen (${picked.length} of ${limit})`, done: picked.length === limit && done.length === picked.length },
+          ]
+          const flags = []
+          const startRef = c.paid_at || c.created_at
+          if (!(row && row.submitted_at) && hoursSince(startRef) > 24) flags.push('Questionnaire not done after 24 hours')
+          if (row && row.submitted_at && !cc.length && hoursSince(row.submitted_at) > 24) flags.push('No calls booked 24 hours after the questionnaire')
+          for (const [k, t] of Object.entries((row && row.stuck) || {})) {
+            if (!done.includes(k)) flags.push(`Stuck connecting ${label(k)} (${new Date(t).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })})`)
+          }
+          if (picked.length === limit && done.length < picked.length && row && row.submitted_at && hoursSince(row.submitted_at) > 48) flags.push('Platforms not connected after 48 hours')
+          if (row && row.submitted_at && !c.metricool_connect_url) flags.push('Metricool connect link not set (Admin, Edit, Onboarding)')
+          const ready = steps.every(s => s.done)
+          pulseOnboarding.push({ clientId: c.id, name: c.name, steps, flags, ready, wizardDone: !!(row && row.wizard_done_at) })
+        }
+      }
+    } catch (e) { console.error('pulseOnboarding error:', e) }
+
     const clientsById = {}
     for (const r of week.rows) clientsById[r.client.id] = { name: r.client.name, mine: isMine(r.client) }
     for (const o of week.onboarding) clientsById[o.client.id] = { name: o.client.name, mine: isMine(o.client) }
@@ -494,6 +539,7 @@ The Glowing Moon Media team`
 
     const monday = mondayOnOrBefore(today)
     return res.status(200).json({
+      pulseOnboarding,
       postFlags: flags,
       calcomIssues,
       bankPrompts,
