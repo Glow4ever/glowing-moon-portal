@@ -289,8 +289,27 @@ export default function ThisWeek() {
       {onboarding.length > 0 && (
         <>
           <div className={styles.sectionLabel}>Onboarding</div>
+          {(data?.pulseOnboarding || []).map(o => (
+            <div key={o.clientId} style={{ background: 'var(--surface2)', border: `1px solid ${o.flags.length ? 'var(--coral)' : 'var(--border)'}`, borderRadius: '10px', padding: '14px 16px', marginBottom: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', marginBottom: '8px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '14px', color: 'var(--text1)', fontWeight: 600 }}>{o.name}</span>
+                <span style={{ fontSize: '12px', color: 'var(--text3)' }}>New Pulse client</span>
+              </div>
+              {o.steps.map((st, k) => (
+                <div key={k} style={{ fontSize: '13px', color: st.done ? 'var(--teal)' : 'var(--text2)', lineHeight: 1.8 }}>
+                  {st.done ? '✓' : '○'}&nbsp; {st.label}
+                </div>
+              ))}
+              {o.flags.map((f, k) => (
+                <div key={'f' + k} style={{ fontSize: '13px', color: 'var(--coral)', lineHeight: 1.8 }}>!&nbsp; {f}</div>
+              ))}
+              {o.ready && (
+                <div style={{ fontSize: '13px', color: 'var(--gold-light)', marginTop: '6px' }}>Ready to start: set Delivery week 1 in Admin to switch on their delivery clock.</div>
+              )}
+            </div>
+          ))}
           <div style={{ fontSize: '13px', color: 'var(--gold-light)', marginBottom: '20px', lineHeight: 1.8 }}>
-            {onboarding.map(r => (
+            {onboarding.filter(r => !(data?.pulseOnboarding || []).some(o => o.clientId === r.clientId)).map(r => (
               <div key={r.clientId}>
                 {r.name}: {r.status === 'upcoming' ? `delivery starts ${r.startsOnLabel}` : 'delivery week 1 not set'}
               </div>
