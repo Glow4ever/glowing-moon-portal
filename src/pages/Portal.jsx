@@ -1,4 +1,7 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { apiFetch } from '../lib/apiFetch'
+import Welcome from './Welcome.jsx'
 import { useClient } from '../lib/ClientContext'
 import Topbar from '../components/Topbar'
 import Sidebar from '../components/Sidebar'
@@ -37,8 +40,30 @@ function MetricsRoute({ children }) {
   return children
 }
 
+// New Pulse clients land on the welcome wizard until their questionnaire is
+// submitted. Only client logins are redirected; the team sees the portal.
+function useOnboardingRedirect() {
+  const { client, role, loading } = useClient()
+  const [needsIntake, setNeedsIntake] = useState(false)
+  const isNewPulse = !loading && ['member', 'viewer'].includes(role) &&
+    client?.service_tier === 'pulse' && !client?.delivery_start_date
+  useEffect(() => {
+    let alive = true
+    if (!isNewPulse) { setNeedsIntake(false); return }
+    apiFetch('/api/onboarding').then(r => r.json()).then(d => {
+      if (alive) setNeedsIntake(!d.error && !d.submittedAt)
+    }).catch(() => {})
+    return () => { alive = false }
+  }, [isNewPulse, client?.id])
+  return needsIntake
+}
+
 export default function Portal() {
   const { loading, client } = useClient()
+  const location = useLocation()
+  const needsIntake = useOnboardingRedirect()
+  if (!loading && needsIntake && location.pathname !== '/welcome') return <Navigate to="/welcome" replace />
+  if (!loading && location.pathname === '/welcome') return <Welcome />
   if (loading) return (
     <div style={{ display:'flex', alignItems:'center', justifyContent:'center', height:'100vh', background:'#080807' }}>
       <div style={{ textAlign:'center' }}>
