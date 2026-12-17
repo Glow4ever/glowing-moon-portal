@@ -11,10 +11,10 @@ import { useClient } from '../lib/ClientContext'
 
 const page = { position: 'fixed', inset: 0, background: '#080807', zIndex: 50, overflowY: 'auto', display: 'flex', justifyContent: 'center', padding: '48px 20px' }
 const card = { width: '100%', maxWidth: '640px', alignSelf: 'flex-start' }
-const brand = { fontSize: '12px', letterSpacing: '0.24em', textTransform: 'uppercase', color: 'var(--gold-light, #D3C9A7)', fontWeight: 600, marginBottom: '28px' }
+const brand = { fontSize: '12px', letterSpacing: '0.24em', textTransform: 'uppercase', color: '#D3C9A7', fontWeight: 600, marginBottom: '28px' }
 const h1 = { fontFamily: 'Cormorant Garamond, serif', fontSize: '32px', color: '#F4EEE2', fontWeight: 500, margin: '0 0 14px', lineHeight: 1.2 }
 const body = { fontSize: '15px', color: '#b8b4aa', lineHeight: 1.6, margin: '0 0 16px' }
-const btn = { background: 'var(--gold-light, #D3C9A7)', color: '#0E0E0F', border: 'none', borderRadius: '8px', padding: '11px 22px', fontSize: '14px', fontWeight: 600, cursor: 'pointer' }
+const btn = { background: '#D3C9A7', color: '#0E0E0F', border: 'none', borderRadius: '8px', padding: '11px 22px', fontSize: '14px', fontWeight: 600, cursor: 'pointer' }
 const ghost = { background: 'transparent', color: '#b8b4aa', border: '1px solid #2B2B2E', borderRadius: '8px', padding: '11px 18px', fontSize: '14px', cursor: 'pointer' }
 const field = { width: '100%', boxSizing: 'border-box', background: '#111113', border: '1px solid #2B2B2E', borderRadius: '10px', padding: '14px 16px', fontSize: '15px', color: '#F4EEE2', lineHeight: 1.5, fontFamily: 'inherit', outline: 'none' }
 
@@ -141,7 +141,7 @@ export default function Welcome() {
               <span>{saveState}</span>
             </div>
             <div style={{ height: '3px', background: '#1d1d20', borderRadius: '2px', marginBottom: '28px' }}>
-              <div style={{ height: '3px', width: `${((step + 1) / n) * 100}%`, background: 'var(--gold-light, #D3C9A7)', borderRadius: '2px' }} />
+              <div style={{ height: '3px', width: `${((step + 1) / n) * 100}%`, background: '#D3C9A7', borderRadius: '2px' }} />
             </div>
             <h1 style={{ ...h1, fontSize: '26px' }}>{qs[step].label}</h1>
             <p style={{ fontSize: '13px', color: '#6f6b62', margin: '0 0 14px', lineHeight: 1.5 }}>For example: {qs[step].example}</p>
@@ -197,7 +197,7 @@ export default function Welcome() {
             <h1 style={h1}>Thank you.</h1>
             <p style={body}>Your answers are in, and your producer will read them before your first call.</p>
             <p style={body}>Next, we'll get your first recording call on the calendar. Your producer will be in touch shortly.</p>
-            <button style={btn} onClick={() => navigate('/')}>Go to your portal</button>
+            <button style={btn} onClick={() => window.location.assign('/')}>Go to your portal</button>
           </>
         )}
       </div>
