@@ -26,7 +26,7 @@ const { createClient } = require('@supabase/supabase-js')
 const { Resend } = require('resend')
 const { requireAuth } = require('./_auth')
 const { loadTeam, routingFor, responsibleId } = require('./_team')
-const { QUESTIONS, PLATFORMS, PLATFORM_LIMIT, MAX_ANSWER, PULSE_BOOKING_URL } = require('./_intake')
+const { QUESTIONS, PLATFORMS, PLATFORM_LIMIT, MAX_ANSWER, linksFor, producerEmail } = require('./_intake')
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY)
 const resend = new Resend(process.env.RESEND_API_KEY)
@@ -56,8 +56,8 @@ function esc(t) {
   return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 }
 
-function bookingUrlFor(user, clientName) {
-  const u = new URL(PULSE_BOOKING_URL)
+function bookingUrlFor(base, user, clientName) {
+  const u = new URL(base)
   if (user.email) u.searchParams.set('email', user.email)
   if (clientName) u.searchParams.set('name', clientName)
   return u.toString()
@@ -104,12 +104,13 @@ module.exports = async (req, res) => {
   const { data: row } = await supabase.from('client_intake').select('*').eq('client_id', clientId).maybeSingle()
 
   if (req.method === 'GET') {
+    const pulseUrl = linksFor(await producerEmail(supabase, client)).pulse
     return res.status(200).json({
       clientName: client.name,
       questions: QUESTIONS,
       platforms: PLATFORMS,
       platformLimit: PLATFORM_LIMIT[client.service_tier] || 2,
-      bookingUrl: who.team ? PULSE_BOOKING_URL : bookingUrlFor(user, client.name),
+      bookingUrl: who.team ? pulseUrl : bookingUrlFor(pulseUrl, user, client.name),
       hasFootageLink: !!client.footage_upload_url,
       ...(await statusFor(client, row)),
     })
