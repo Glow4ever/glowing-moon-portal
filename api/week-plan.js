@@ -48,10 +48,10 @@ const resend = new Resend(process.env.RESEND_API_KEY)
 
 // ---------- Pulse call helpers ----------
 
-// Public Cal.com page for booking a makeup call (one-off "Pulse makeup"
-// event type). Bookings made there come back through calcom-webhook.js and
-// are linked to the missed call automatically.
-const MAKEUP_BOOKING_URL = process.env.CALCOM_MAKEUP_URL || 'https://cal.com/team/glowing-moon-media/pulse-makeup'
+// Makeup calls are booked on the producer's own Cal.com makeup page
+// (see _intake.js). Bookings come back through calcom-webhook.js and are
+// linked to the missed call automatically.
+const { linksFor, producerEmail } = require('./_intake')
 
 // "ev@glowingmoonmedia.com" -> "Ev"
 function nameFromEmail(email) {
@@ -281,6 +281,7 @@ module.exports = async function handler(req, res) {
         const nextLine = next
           ? ` before your next session on ${dayLong(callDay(next, client.call_timezone))}`
           : ''
+        const MAKEUP_BOOKING_URL = linksFor(await producerEmail(supabase, client)).makeup
         const subject = `We missed you on ${dayLong(missed)}. Let's find a makeup time`
         const text =
 `Hi ${client.name},
