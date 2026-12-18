@@ -78,8 +78,29 @@ const PLATFORM_LIMIT = { pulse: 2 }
 
 const MAX_ANSWER = 2000
 
-// Public Cal.com page for the recurring Pulse call. The wizard opens it with
-// the client's email filled in, so the booking matches them.
-const PULSE_BOOKING_URL = 'https://cal.com/team/glowing-moon-media/pulse'
+// Cal.com pages, one pair per producer (each event has a single fixed host).
+// The wizard opens the client's producer's Pulse page with their email filled
+// in, and makeup emails link to that producer's makeup page.
+const CAL = 'https://cal.com/team/glowing-moon-media/'
+const PRODUCER_LINKS = {
+  'hector@glowingmoonmedia.com': { pulse: CAL + 'pulse-with-hector', makeup: CAL + 'pulse-makeup-call-with-hector' },
+  'ev@glowingmoonmedia.com':     { pulse: CAL + 'pulse-ev',          makeup: CAL + 'pulse-makeup' },
+}
+// No producer set yet: Hector's pages.
+const DEFAULT_PRODUCER = 'hector@glowingmoonmedia.com'
 
-module.exports = { QUESTIONS, PLATFORMS, PLATFORM_LIMIT, MAX_ANSWER, PULSE_BOOKING_URL }
+function linksFor(producerEmail) {
+  return PRODUCER_LINKS[String(producerEmail || '').toLowerCase()] || PRODUCER_LINKS[DEFAULT_PRODUCER]
+}
+
+// Email of the client's producer, or null.
+async function producerEmail(supabase, client) {
+  if (!client || !client.producer_id) return null
+  const { data } = await supabase
+    .from('user_roles').select('email').eq('user_id', client.producer_id).limit(1)
+  return (data && data[0] && data[0].email) || null
+}
+
+const PULSE_BOOKING_URL = linksFor(DEFAULT_PRODUCER).pulse
+
+module.exports = { QUESTIONS, PLATFORMS, PLATFORM_LIMIT, MAX_ANSWER, PULSE_BOOKING_URL, linksFor, producerEmail }
