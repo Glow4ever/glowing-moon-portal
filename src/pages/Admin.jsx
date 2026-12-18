@@ -44,11 +44,25 @@ export default function Admin() {
   const [breakerOpenCycle, setBreakerOpenCycle] = useState(null)
   const didResetBrand = useRef(false)
 
+  // Supabase's password policy needs a lowercase, an uppercase, a digit and a
+  // symbol, so the generated password always includes one of each.
   function generatePassword() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
-    const bytes = new Uint8Array(16)
-    window.crypto.getRandomValues(bytes)
-    return Array.from(bytes, b => chars[b % chars.length]).join('')
+    const sets = ['abcdefghijkmnpqrstuvwxyz', 'ABCDEFGHJKLMNPQRSTUVWXYZ', '23456789', '!@#$%^&*-_=+?']
+    const all = sets.join('')
+    const pick = (set) => {
+      const b = new Uint32Array(1)
+      window.crypto.getRandomValues(b)
+      return set[b[0] % set.length]
+    }
+    const chars = sets.map(pick)
+    while (chars.length < 20) chars.push(pick(all))
+    for (let i = chars.length - 1; i > 0; i--) {
+      const b = new Uint32Array(1)
+      window.crypto.getRandomValues(b)
+      const j = b[0] % (i + 1)
+      ;[chars[i], chars[j]] = [chars[j], chars[i]]
+    }
+    return chars.join('')
   }
 
   // Pulse onboarding: the client's questionnaire answers, read-only.
@@ -659,11 +673,15 @@ export default function Admin() {
                         <i className="ti ti-send" aria-hidden="true" /> Content Bank
                       </button>
                       <button className={styles.editBtn} onClick={async () => {
+                        // Clicking Edit on the open client closes the panel (same as Cancel).
+                        if (editingClient && editingClient.id === c.id) { setEditingClient(null); return }
                         setEditingClient({...c})
                         const { data } = await supabase.from('clients').select('delivery_start_date').eq('id', c.id).single()
                         if (data) setEditingClient(p => p && p.id === c.id ? { ...p, delivery_start_date: data.delivery_start_date } : p)
                       }}>
-                        <i className="ti ti-pencil" aria-hidden="true" /> Edit
+                        {editingClient && editingClient.id === c.id
+                          ? <><i className="ti ti-x" aria-hidden="true" /> Close</>
+                          : <><i className="ti ti-pencil" aria-hidden="true" /> Edit</>}
                       </button>
                     </div>
                   </div>
