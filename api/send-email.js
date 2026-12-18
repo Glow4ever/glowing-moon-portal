@@ -306,7 +306,7 @@ module.exports = async function handler(req, res) {
       await resend.emails.send({
         from: 'Glowing Moon Media <noreply@glowingmoonmedia.com>',
         to: safeRecipient,
-        subject: `You've been added to the ${safeClient} portal`,
+        subject: 'Welcome to the Glowing Moon Media portal',
         html: `
           <!DOCTYPE html>
           <html>
@@ -322,8 +322,8 @@ module.exports = async function handler(req, res) {
                   </tr>
                   <tr>
                     <td style="background:#111113;padding:40px 40px 32px;">
-                      <h1 style="margin:0 0 8px;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:400;color:#ffffff;line-height:1.3;">Welcome to the<br>${safeClient} portal</h1>
-                      <p style="margin:16px 0 0;font-size:15px;color:#888;line-height:1.6;">You now have access to ${safeClient}'s client portal, where you can view assets, review content, check the schedule, and message the team.</p>
+                      <h1 style="margin:0 0 8px;font-family:Georgia,'Times New Roman',serif;font-size:28px;font-weight:400;color:#ffffff;line-height:1.3;">Welcome to the<br>Glowing Moon Media portal</h1>
+                      <p style="margin:16px 0 0;font-size:15px;color:#888;line-height:1.6;">${safeClient && safeClient !== 'Glowing Moon Media' ? `You now have access to the portal for <strong style="color:#fff;">${safeClient}</strong>, where` : 'You now have access to the portal, where'} you can view assets, review content, check the schedule, and message the team.</p>
                       <p style="margin:16px 0 0;font-size:15px;color:#888;line-height:1.6;">To get started, go to the login page below and click <strong style="color:#fff;">Forgot Password</strong> to set your own password.</p>
                     </td>
                   </tr>
